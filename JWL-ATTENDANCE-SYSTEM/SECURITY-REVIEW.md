@@ -44,22 +44,24 @@ behavior were not independently tested.
 
 No additional confirmed application vulnerability was reported in these areas.
 This is not a live penetration test. The deployed response headers could not be
-checked; application-level CSP, HSTS, frame, and referrer policies were not
-configured in the reviewed source and may need to be supplied by the hosting
-platform. The production dependency audit reported two moderate advisories
-associated with ExcelJS/UUID and no high-severity advisories.
+checked. The application now configures CSP directives that prevent framing
+and object embedding, HSTS in production, frame/content-type/referrer headers,
+and a restrictive Permissions-Policy; confirm these headers on the deployed
+host. The ExcelJS UUID dependency is overridden to a patched UUID release;
+`npm audit` reports no known vulnerabilities.
 
 ## Dynamic test results
 
-- `npm run test:rls`: **17 tests passed**. The suite exercised RLS and workflows
+- `npm run test:rls`: **18 tests passed**. The suite exercised RLS and workflows
   for anonymous, STAFF, CENTRE_MANAGER, HR_MANAGER, and SUPER_ADMIN roles,
   including direct Supabase-style table/RPC calls. Regression attempts to
   reference another employee's attendance day or event were rejected.
 - `npm run typecheck`: passed.
 - `npm run lint`: passed.
 - `npm run build`: passed.
-- `npm audit --omit=dev --audit-level=high`: no high-severity advisories
-  reported; two moderate dependency advisories were noted.
+- `npm run test:unit`: **23 tests passed**.
+- `npm audit`: **0 vulnerabilities** after pinning ExcelJS's UUID dependency
+  to a patched compatible release; XLSX and CSV exports are regression-tested.
 
 ## Remediation
 

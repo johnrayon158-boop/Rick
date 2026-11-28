@@ -123,9 +123,11 @@ permissions against a non-production project.
 
 Use the platform's server-side runtime logs for deployment and request errors.
 The application returns a generic route error page instead of rendering
-exception details to users. Configure platform alerts for failed deployments,
-server errors, and availability; do not put credentials or personal attendance
-data in log messages.
+exception details to users. `next.config.ts` sets CSP directives that prevent
+framing/object embedding, plus referrer, content-type, frame, and geolocation
+permissions policies; HSTS is sent in production only. Configure platform
+alerts for failed deployments, server errors, and availability; do not put
+credentials or personal attendance data in log messages.
 
 ## 4. Deploy the Supabase Edge Function and schedules
 
