@@ -5,7 +5,14 @@ import type { AppRole } from "@/types/auth";
 
 interface AppSidebarProps {
   role: AppRole;
-  section?: "dashboard" | "staff" | "daily-codes" | "attendance" | "reports";
+  section?:
+    | "dashboard"
+    | "staff"
+    | "daily-codes"
+    | "attendance"
+    | "reports"
+    | "corrections"
+    | "audit-logs";
 }
 
 export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
@@ -17,6 +24,13 @@ export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
   const canRecordAttendance = hasPermission(
     role,
     APP_PERMISSIONS.RECORD_OWN_ATTENDANCE,
+  );
+  const canAccessCorrections =
+    hasPermission(role, APP_PERMISSIONS.SUBMIT_OWN_CORRECTIONS) ||
+    hasPermission(role, APP_PERMISSIONS.APPROVE_CORRECTIONS);
+  const canViewAuditLogs = hasPermission(
+    role,
+    APP_PERMISSIONS.VIEW_AUDIT_LOGS,
   );
   const canViewReports =
     hasPermission(role, APP_PERMISSIONS.GENERATE_REPORTS) ||
@@ -36,6 +50,12 @@ export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
     ...(canRecordAttendance
       ? [{ href: "/attendance", label: "My attendance", initial: "A" }]
       : []),
+    ...(canAccessCorrections
+      ? [{ href: "/corrections", label: "Correction requests", initial: "C" }]
+      : []),
+    ...(canViewAuditLogs
+      ? [{ href: "/audit-logs", label: "Audit logs", initial: "L" }]
+      : []),
     { href: "/dashboard#profile", label: "Staff profile", initial: "P" },
     { href: "/dashboard#permissions", label: "Permissions", initial: "A" },
   ];
@@ -46,6 +66,8 @@ export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
     if (section === "daily-codes") return href === "/daily-codes";
     if (section === "attendance") return href === "/attendance";
     if (section === "reports") return href === "/reports";
+    if (section === "corrections") return href === "/corrections";
+    if (section === "audit-logs") return href === "/audit-logs";
     return false;
   }
 

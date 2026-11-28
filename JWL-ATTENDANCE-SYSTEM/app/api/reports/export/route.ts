@@ -3,6 +3,7 @@ import { hasPermission, APP_PERMISSIONS } from "@/lib/auth/permissions";
 import { getCurrentUserContext } from "@/lib/supabase/auth";
 import { createAttendanceReportExport } from "@/services/attendance-report-exports";
 import { getAttendanceReport } from "@/services/attendance-reports";
+import { recordAuditEvent } from "@/services/audit-logging";
 import { attendanceReportFiltersSchema } from "@/validators/reports";
 import type { AttendanceReportExportFormat } from "@/services/attendance-report-exports";
 import { z } from "zod";
@@ -101,6 +102,22 @@ export async function GET(request: NextRequest) {
 
   const format: AttendanceReportExportFormat = formatResult.data;
   const exported = await createAttendanceReportExport(report, filters, format);
+  await recordAuditEvent({
+    action: "report_exported",
+    actorProfileId: user.profile.id,
+    entityTable: "attendance_reports",
+    metadata: {
+      format,
+      reportType: filters.reportType,
+      dateFrom: filters.dateFrom,
+      dateTo: filters.dateTo,
+      rowCount: report.rows.length,
+      staffId: filters.staffId || null,
+      centreId: filters.centreId || null,
+      departmentId: filters.departmentId || null,
+      status: filters.status,
+    },
+  });
   const fileName = `jwl-attendance-${filters.reportType}-${filters.dateFrom}-to-${filters.dateTo}.${exported.extension}`;
   const body = new Uint8Array(exported.body.byteLength);
   body.set(exported.body);

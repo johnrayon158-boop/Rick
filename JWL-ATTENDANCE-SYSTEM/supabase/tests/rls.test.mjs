@@ -31,6 +31,7 @@ const exposedTables = [
   "attendance_events",
   "daily_access_codes",
   "attendance_corrections",
+  "attendance_exceptions",
   "audit_logs",
   "system_settings",
   "notifications",
@@ -74,7 +75,11 @@ async function applyMigration(fileName) {
 async function asRole(userId, databaseRole, action) {
   await database.query(
     "SELECT set_config('request.jwt.claim.sub', $1, false)",
-    [userId],
+    [userId ?? ""],
+  );
+  await database.query(
+    "SELECT set_config('request.jwt.claim.role', $1, false)",
+    [databaseRole],
   );
   await database.exec(`SET ROLE ${databaseRole}`);
 
@@ -104,6 +109,7 @@ async function setupDatabase() {
   await database.exec(`
     CREATE ROLE anon;
     CREATE ROLE authenticated;
+    CREATE ROLE service_role BYPASSRLS;
     CREATE SCHEMA auth;
     CREATE SCHEMA extensions;
     CREATE TABLE auth.users (
@@ -144,9 +150,17 @@ async function setupDatabase() {
     AS $function$
       SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
     $function$;
-    GRANT USAGE ON SCHEMA auth TO anon, authenticated;
+    CREATE FUNCTION auth.role()
+    RETURNS text
+    LANGUAGE sql
+    STABLE
+    AS $function$
+      SELECT nullif(current_setting('request.jwt.claim.role', true), '')
+    $function$;
+    GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
     GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated;
-    GRANT USAGE ON SCHEMA extensions TO anon, authenticated;
+    GRANT EXECUTE ON FUNCTION auth.role() TO anon, authenticated, service_role;
+    GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
   `);
 
   const initialSchema = await readFile(
@@ -180,6 +194,10 @@ async function setupDatabase() {
   await applyMigration("20261128192000_attendance_reports.sql");
   await applyMigration("20261128193000_attendance_correction_workflow.sql");
   await applyMigration("20261128193000_attendance_correction_workflow.sql");
+  await applyMigration("20261128195000_complete_audit_logging.sql");
+  await applyMigration("20261128195000_complete_audit_logging.sql");
+  await applyMigration("20261128201000_background_automation.sql");
+  await applyMigration("20261128201000_background_automation.sql");
 
   await database.query(
     `INSERT INTO auth.users (id, email) VALUES
@@ -497,18 +515,18 @@ test("staff management RPCs enforce roles, uniqueness, and auditing", async () =
     assert.deepEqual(
       auditEntries.filter(([, entity]) => entity === "staff").sort(),
       [
-        ["insert", "staff", ids.hr],
         ["password_reset_requested", "staff", ids.hr],
-        ["update", "staff", ids.hr],
-        ["update", "staff", ids.hr],
+        ["staff_created", "staff", ids.hr],
+        ["staff_deactivated", "staff", ids.hr],
+        ["staff_modified", "staff", ids.hr],
       ],
     );
     assert.deepEqual(
       auditEntries.filter(([, entity]) => entity === "work_schedules").sort(),
       [
-        ["insert", "work_schedules", ids.hr],
-        ["insert", "work_schedules", ids.hr],
-        ["update", "work_schedules", ids.hr],
+        ["schedule_changed", "work_schedules", ids.hr],
+        ["schedule_changed", "work_schedules", ids.hr],
+        ["schedule_changed", "work_schedules", ids.hr],
       ],
     );
   } finally {
@@ -941,6 +959,7 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
       ),
     );
   });
+
   await t.test("CENTRE_MANAGER is scoped to the assigned centre", async () => {
     const profiles = await rowsAs(
       ids.manager,
@@ -1273,7 +1292,7 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
       "authenticated",
       "SELECT id FROM public.audit_logs",
     );
-    assert.deepEqual(auditLogs, []);
+    assert.ok(auditLogs.length > 0);
 
     await expectDenied(ids.hr, "authenticated", () =>
       database.query(
@@ -1358,6 +1377,19 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
         ),
     );
     assert.equal(roleAssignment.rowCount, 1);
+    const roleChangeAudit = await database.query(
+      `SELECT action, actor_profile_id
+       FROM public.audit_logs
+       WHERE entity_table = 'profiles'
+         AND entity_id = $1
+         AND action = 'role_changed'
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [ids.staffB],
+    );
+    assert.deepEqual(roleChangeAudit.rows, [
+      { action: "role_changed", actor_profile_id: ids.admin },
+    ]);
 
     await expectDenied(ids.admin, "authenticated", () =>
       database.query(
@@ -1530,11 +1562,12 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
         `SELECT after_data ->> 'grace_period_minutes' AS grace_period
          FROM public.audit_logs
          WHERE entity_table = 'work_schedules'
+           AND metadata ->> 'operation' = 'update'
            AND entity_id = (
              SELECT id FROM public.work_schedules
              WHERE staff_id = $1 AND effective_from = current_date + 1
            )
-           AND action = 'update'`,
+         AND action = 'schedule_changed'`,
         [ids.staffRecordA],
       );
       assert.deepEqual(audit.rows, [{ grace_period: "12" }]);
@@ -1941,4 +1974,285 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
       );
     },
   );
+
+  await t.test(
+    "audit logs are append-only and restricted to HR and super admins",
+    async () => {
+      const hrAuditRows = await rowsAs(
+        ids.hr,
+        "authenticated",
+        "SELECT id, action, metadata FROM public.audit_logs ORDER BY created_at DESC LIMIT 10",
+      );
+      assert.ok(hrAuditRows.length > 0);
+
+      const superAdminAuditRows = await rowsAs(
+        ids.admin,
+        "authenticated",
+        "SELECT id FROM public.audit_logs LIMIT 1",
+      );
+      assert.equal(superAdminAuditRows.length, 1);
+
+      const managerAuditRows = await rowsAs(
+        ids.manager,
+        "authenticated",
+        "SELECT id FROM public.audit_logs",
+      );
+      assert.deepEqual(managerAuditRows, []);
+
+      const staffAuditRows = await rowsAs(
+        ids.staffA,
+        "authenticated",
+        "SELECT id FROM public.audit_logs",
+      );
+      assert.deepEqual(staffAuditRows, []);
+
+      await expectDenied(ids.hr, "authenticated", () =>
+        database.query("UPDATE public.audit_logs SET action = 'update'"),
+      );
+      await expectDenied(ids.admin, "authenticated", () =>
+        database.query("DELETE FROM public.audit_logs"),
+      );
+      await expectDenied(ids.staffA, "anon", () =>
+        database.query("SELECT id FROM public.audit_logs"),
+      );
+
+      await assert.rejects(
+        database.query(
+          "UPDATE public.audit_logs SET action = 'update' WHERE id = $1",
+          [hrAuditRows[0].id],
+        ),
+        (error) => error.code === "55000",
+      );
+      await assert.rejects(
+        database.query(
+          "DELETE FROM public.audit_logs WHERE id = $1",
+          [hrAuditRows[0].id],
+        ),
+        (error) => error.code === "55000",
+      );
+
+      await database.query(
+        "SELECT set_config('request.headers', $1, false)",
+        [
+          JSON.stringify({
+            "x-forwarded-for": "203.0.113.24, 10.0.0.1",
+            "user-agent": "JWL audit test client",
+          }),
+        ],
+      );
+      const contextLog = await database.query(
+        `INSERT INTO public.audit_logs
+           (action, entity_table, entity_id, metadata)
+         VALUES (
+           'admin_action', 'audit_context_test',
+           '70000000-0000-4000-8000-000000000001',
+           '{"operation":"test"}'::jsonb
+         )
+         RETURNING ip_address::text, user_agent, metadata`,
+      );
+      assert.equal(contextLog.rows[0].ip_address, "203.0.113.24/32");
+      assert.equal(contextLog.rows[0].user_agent, "JWL audit test client");
+      assert.deepEqual(contextLog.rows[0].metadata, { operation: "test" });
+      await database.query(
+        "SELECT set_config('request.headers', '', false)",
+      );
+
+      const privateSetting = await asRole(
+        ids.admin,
+        "authenticated",
+        () =>
+          database.query(
+            `INSERT INTO public.system_settings (setting_key, setting_value)
+             VALUES ('test.private_token', '{"secret":"do-not-log"}'::jsonb)
+             RETURNING id`,
+          ),
+      );
+      const privateSettingAudit = await database.query(
+        `SELECT action, after_data, actor_profile_id
+         FROM public.audit_logs
+         WHERE entity_table = 'system_settings'
+           AND entity_id = $1
+           AND metadata ->> 'operation' = 'insert'`,
+        [privateSetting.rows[0].id],
+      );
+      assert.equal(privateSettingAudit.rows[0].action, "settings_changed");
+      assert.equal(privateSettingAudit.rows[0].actor_profile_id, ids.admin);
+      assert.equal(
+        Object.hasOwn(privateSettingAudit.rows[0].after_data, "setting_value"),
+        false,
+      );
+    },
+  );
+  await t.test("background attendance jobs are authorized, scoped, and idempotent", async () => {
+    const encryptedCode =
+      `v1.${"A".repeat(16)}.${"A".repeat(22)}.${"A".repeat(22)}`;
+    const issueCode = (hash) =>
+      asRole("", "service_role", () =>
+        database.query(
+          `SELECT * FROM public.issue_daily_access_code(
+            $1, $2, $3, false
+          )`,
+          [ids.centreA, hash, encryptedCode],
+        ),
+      );
+
+    await expectDenied(ids.hr, "authenticated", () =>
+      database.query(
+        `SELECT public.process_attendance_exceptions(now(), 7)`,
+      ),
+    );
+
+    const firstIssue = await issueCode("f".repeat(64));
+    assert.equal(firstIssue.rows[0].issued, true);
+    const retryIssue = await issueCode("e".repeat(64));
+    assert.equal(retryIssue.rows[0].issued, false);
+    assert.equal(retryIssue.rows[0].code_id, firstIssue.rows[0].code_id);
+    assert.equal(retryIssue.rows[0].encrypted_code, encryptedCode);
+    const issuedAudit = await database.query(
+      `SELECT action, actor_profile_id, metadata
+       FROM public.audit_logs
+       WHERE entity_table = 'daily_access_codes'
+         AND entity_id = $1
+       AND metadata ->> 'source' = 'scheduled_job'`,
+      [firstIssue.rows[0].code_id],
+    );
+    assert.equal(issuedAudit.rows[0].action, "daily_code_generated");
+    assert.equal(issuedAudit.rows[0].actor_profile_id, null);
+    assert.equal(issuedAudit.rows[0].metadata.source, "scheduled_job");
+
+    const scheduleTime = await database.query(
+      `SELECT centre.timezone, schedule.start_time, schedule.end_time,
+              schedule.ends_next_day
+       FROM public.work_schedules AS schedule
+       JOIN public.centres AS centre ON centre.id = schedule.centre_id
+       WHERE schedule.id = $1`,
+      [scheduleAId],
+    );
+    const { timezone, start_time, end_time, ends_next_day } =
+      scheduleTime.rows[0];
+    const timing = await database.query(
+      `SELECT
+         (
+           current_date + $1::time + interval '1 hour'
+         ) AT TIME ZONE $3 AS arrival_at,
+         (
+           current_date + CASE WHEN $2 THEN 1 ELSE 0 END + $4::time
+         ) AT TIME ZONE $3 + interval '30 minutes' AS after_shift`,
+      [start_time, ends_next_day, timezone, end_time],
+    );
+    const arrivalAt = timing.rows[0].arrival_at;
+    const afterShift = timing.rows[0].after_shift;
+
+    await database.query(
+      `INSERT INTO public.attendance_events
+         (attendance_day_id, staff_id, centre_id, event_type, occurred_at,
+          source, recorded_by_profile_id)
+       VALUES ($1, $2, $3, 'check_in', $4, 'system', $5)`,
+      [
+        ids.attendanceDayA,
+        ids.staffRecordA,
+        ids.centreA,
+        arrivalAt,
+        ids.staffA,
+      ],
+    );
+
+    const detectMissingCheckouts = () =>
+      asRole("", "service_role", () =>
+        database.query(
+          `SELECT public.detect_missing_checkouts($1, 7) AS inserted`,
+          [afterShift],
+        ),
+      );
+    const missingCheckoutFirstRun = await detectMissingCheckouts();
+    assert.equal(missingCheckoutFirstRun.rows[0].inserted, 1);
+    const missingCheckoutRetry = await detectMissingCheckouts();
+    assert.equal(missingCheckoutRetry.rows[0].inserted, 0);
+
+    const processExceptions = () =>
+      asRole("", "service_role", () =>
+        database.query(
+          `SELECT public.process_attendance_exceptions($1, 7) AS inserted`,
+          [afterShift],
+        ),
+      );
+    const exceptionsFirstRun = await processExceptions();
+    assert.equal(exceptionsFirstRun.rows[0].inserted, 2);
+    const exceptionsRetry = await processExceptions();
+    assert.equal(exceptionsRetry.rows[0].inserted, 0);
+
+    const staffVisibleExceptions = await rowsAs(
+      ids.staffA,
+      "authenticated",
+      `SELECT staff_id FROM public.attendance_exceptions`,
+    );
+    assert.ok(
+      staffVisibleExceptions.length > 0 &&
+        staffVisibleExceptions.every((row) => row.staff_id === ids.staffRecordA),
+    );
+    const hrVisibleExceptions = await rowsAs(
+      ids.hr,
+      "authenticated",
+      `SELECT staff_id FROM public.attendance_exceptions`,
+    );
+    assert.ok(hrVisibleExceptions.length > staffVisibleExceptions.length);
+
+    const sendReminders = () =>
+      asRole("", "service_role", () =>
+        database.query(
+          `SELECT public.send_end_of_day_reminders($1) AS inserted`,
+          [afterShift],
+        ),
+      );
+    const reminderFirstRun = await sendReminders();
+    assert.equal(reminderFirstRun.rows[0].inserted, 1);
+    const reminderRetry = await sendReminders();
+    assert.equal(reminderRetry.rows[0].inserted, 0);
+
+    const nextDayAfterMidnight = await database.query(
+      `SELECT (current_date + 1 + time '00:01') AT TIME ZONE $1 AS as_of`,
+      [timezone],
+    );
+    const sendSummaries = () =>
+      asRole("", "service_role", () =>
+        database.query(
+          `SELECT public.send_hr_attendance_summaries($1) AS inserted`,
+          [nextDayAfterMidnight.rows[0].as_of],
+        ),
+      );
+    const expectedSummaryCount = await database.query(
+      `SELECT
+         (
+           SELECT count(*)::integer
+           FROM public.centres AS centre
+           WHERE centre.is_active
+             AND EXISTS (
+               SELECT 1
+               FROM public.staff AS staff
+               JOIN public.work_schedules AS schedule
+                 ON schedule.staff_id = staff.id
+                AND schedule.centre_id = centre.id
+               WHERE staff.employment_status = 'active'
+                 AND schedule.day_of_week = extract(dow FROM current_date)::smallint
+                 AND schedule.effective_from <= current_date
+                 AND (
+                   schedule.effective_to IS NULL
+                   OR current_date < schedule.effective_to
+                 )
+             )
+         ) * (
+           SELECT count(*)::integer
+           FROM public.profiles AS profile
+           JOIN public.roles AS role ON role.id = profile.role_id
+           WHERE role.name IN ('SUPER_ADMIN', 'HR_MANAGER')
+         ) AS expected`,
+    );
+    const summaryFirstRun = await sendSummaries();
+    assert.equal(
+      summaryFirstRun.rows[0].inserted,
+      expectedSummaryCount.rows[0].expected,
+    );
+    const summaryRetry = await sendSummaries();
+    assert.equal(summaryRetry.rows[0].inserted, 0);
+  });
 });

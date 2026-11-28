@@ -9,13 +9,24 @@ export function MobileNavigation({
   canManageDailyCodes,
   canRecordAttendance,
   canViewReports,
+  canAccessCorrections,
+  canViewAuditLogs,
   section,
 }: {
   canManageStaff: boolean;
   canManageDailyCodes: boolean;
   canRecordAttendance: boolean;
   canViewReports: boolean;
-  section: "dashboard" | "staff" | "daily-codes" | "attendance" | "reports";
+  canAccessCorrections: boolean;
+  canViewAuditLogs: boolean;
+  section:
+    | "dashboard"
+    | "staff"
+    | "daily-codes"
+    | "attendance"
+    | "reports"
+    | "corrections"
+    | "audit-logs";
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const navigation = [
@@ -30,6 +41,12 @@ export function MobileNavigation({
     ...(canRecordAttendance
       ? [{ href: "/attendance", label: "My attendance" }]
       : []),
+    ...(canAccessCorrections
+      ? [{ href: "/corrections", label: "Correction requests" }]
+      : []),
+    ...(canViewAuditLogs
+      ? [{ href: "/audit-logs", label: "Audit logs" }]
+      : []),
     { href: "/dashboard#profile", label: "Staff profile" },
     { href: "/dashboard#permissions", label: "Permissions" },
   ];
@@ -40,6 +57,8 @@ export function MobileNavigation({
     if (section === "daily-codes") return href === "/daily-codes";
     if (section === "attendance") return href === "/attendance";
     if (section === "reports") return href === "/reports";
+    if (section === "corrections") return href === "/corrections";
+    if (section === "audit-logs") return href === "/audit-logs";
     return false;
   }
 

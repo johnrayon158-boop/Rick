@@ -82,6 +82,55 @@ returns the original event rather than creating another. Event timestamps are
 assigned by PostgreSQL, and official attendance events cannot be updated or
 deleted; corrections must use the attendance-correction workflow.
 
+### Scheduled attendance automation
+
+The `20261128201000_background_automation.sql` migration adds protected
+attendance-exception records and idempotent database jobs. The
+`attendance-automation` Edge Function runs them using server-side service-role
+credentials and validates a separate bearer secret; it does not require a
+browser session. Its endpoint has JWT verification disabled in
+`supabase/config.toml` because Cron authenticates with that bearer secret.
+Requests without the configured secret are rejected.
+
+Deploy after applying migrations:
+
+1. Enable `pg_cron`, `pg_net`, and Vault in the Supabase project's Database
+   Extensions.
+2. Deploy with `npx supabase functions deploy attendance-automation`.
+3. Configure these Edge Function secrets in Supabase:
+   - `ATTENDANCE_CODE_ENCRYPTION_KEY`: use the same 64-hex-character value as
+     the web application's server-side secret.
+   - `AUTOMATION_JOB_SECRET`: a randomly generated, high-entropy secret.
+     Store the same value in Vault under `jwl_automation_job_secret`.
+   Supabase injects `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` into the Edge
+   Function server environment. Never place either secret in browser code.
+4. In Vault, create `jwl_project_url` with the project's URL and
+   `jwl_automation_job_secret` with the bearer secret above.
+5. Run `supabase/automation/schedule_jobs.sql` in the Supabase SQL Editor to
+   install the required schedules. These schedules use UTC:
+
+   | Job | Schedule | Purpose |
+   | --- | --- | --- |
+   | Daily code preparation | Every 5 minutes | Creates the current local-day code once per active centre with a schedule. |
+   | Attendance exception processing | Daily at 03:30 UTC | Records late arrivals, early departures, and staff who did not arrive, for the preceding 7 days. |
+   | Missing checkout detection | Every 15 minutes | Records ended shifts that have a check-in but no checkout, for the preceding 7 days. |
+
+   Each exception is unique per staff member, work date, and exception type.
+   Attendance code issuance is serialized per centre/day and returns the
+   already-issued code on retries rather than rotating it.
+6. End-of-day staff reminders and HR summaries are optional. To enable them,
+   run `supabase/automation/schedule_optional_jobs.sql`. Reminders run every
+   15 minutes after the scheduled shift end; the HR summary runs daily at
+   05:15 UTC. Notification dedupe keys prevent duplicate messages on retries.
+   Disable either schedule with
+   `SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname = '<job-name>';`
+   using `jwl-end-of-day-reminders` or `jwl-hr-attendance-summaries`.
+
+The automation migration is safe to apply repeatedly. The schedule scripts
+replace schedules with their own names when rerun. Cron stores only requests
+that read the endpoint URL and bearer secret from Vault at execution time; do
+not paste credentials into SQL or commit them to the repository.
+
 ### Client and session usage
 
 - `lib/supabase/client.ts` creates the browser client for Client Components.
@@ -236,6 +285,13 @@ scope. Daily-code RPC access is restricted to `SUPER_ADMIN` and `HR_MANAGER`.
 Role definitions are fixed; `SUPER_ADMIN` manages role assignments through
 profile records rather than adding arbitrary role names.
 
+The `20261128193000_attendance_correction_workflow.sql` migration adds the
+`/corrections` workspace. Staff can submit a missed event or request a change
+to an existing event with a centre-local requested time, reason, and supporting
+explanation. HR and Centre Managers can approve or reject requests within
+their scope. Decisions and submissions are audited, and approval never changes
+or replaces the original attendance event.
+
 ### Staff management
 
 The `/staff` directory and its add, edit, detail, and attendance pages are
@@ -252,6 +308,14 @@ Supabase Auth sends the reset email. Deactivating a staff member also bans
 their Supabase Auth account; activation reverses that ban. Set the server-only
 `SUPABASE_SERVICE_ROLE_KEY` and `NEXT_PUBLIC_SITE_URL` before using invitations,
 account activation, or password resets.
+
+The `20261128195000_complete_audit_logging.sql` migration adds request IP/device
+context, explicit staff/role/schedule/setting/attendance event categories, and
+immutable audit records. Login, failed login, logout, and report exports are
+logged by server-only code; database triggers record row changes. HR Managers
+and Super Admins can search the controlled `/audit-logs` page. The
+`SUPABASE_SERVICE_ROLE_KEY` is required for application-generated auth and
+export audit events and must remain server-only.
 
 The staff detail page summarizes the last 30 days of scheduled attendance,
 including absent days and daily arrival, lateness, actual break/work time,

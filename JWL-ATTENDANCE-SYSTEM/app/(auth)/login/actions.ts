@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { getSafeRedirectPath } from "@/lib/auth/redirect";
 import { createClient } from "@/lib/supabase/server";
+import { recordAuditEvent } from "@/services/audit-logging";
 import { loginSchema } from "@/validators/auth";
 
 function getSignInErrorCode(error: { code?: string; status?: number }) {
@@ -66,15 +67,38 @@ export async function loginAction(formData: FormData): Promise<void> {
   }
 
   let signInError: { code?: string; status?: number } | null = null;
+  let signedInProfileId: string | null = null;
   try {
     const supabase = await createClient();
-    const { error } = await supabase.auth.signInWithPassword(input.data);
+    const { data, error } = await supabase.auth.signInWithPassword(input.data);
     signInError = error;
+    signedInProfileId = data.user?.id ?? null;
   } catch {
+    await recordAuditEvent({
+      action: "auth_login_failed",
+      entityTable: "auth",
+      metadata: {
+        attemptedEmail: input.data.email.trim().toLowerCase(),
+        reason: "auth_unavailable",
+      },
+    });
     redirectToLogin("auth_unavailable", redirectPath);
   }
 
   if (signInError) {
+    await recordAuditEvent({
+      action: "auth_login_failed",
+      entityTable: "auth",
+      metadata: {
+        attemptedEmail: input.data.email.trim().toLowerCase(),
+        status: signInError.status ?? null,
+        code:
+          typeof signInError.code === "string" &&
+          /^[a-z0-9_]{1,60}$/i.test(signInError.code)
+            ? signInError.code
+            : "unknown",
+      },
+    });
     const errorCode = getSignInErrorCode(signInError);
 
     if (errorCode === "auth_failed") {
@@ -96,6 +120,17 @@ export async function loginAction(formData: FormData): Promise<void> {
 
     redirectToLogin(errorCode, redirectPath);
   }
+
+  await recordAuditEvent({
+    action: "auth_login",
+    actorProfileId: signedInProfileId,
+    entityTable: "auth",
+    entityId: signedInProfileId ?? undefined,
+    metadata: {
+      method: "password",
+      email: input.data.email.trim().toLowerCase(),
+    },
+  });
 
   redirect(redirectPath);
 }
