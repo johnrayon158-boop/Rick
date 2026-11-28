@@ -10,6 +10,7 @@ export const APP_PERMISSIONS = {
   CORRECT_ATTENDANCE: "attendance.correct",
   VIEW_AUDIT_LOGS: "audit_logs.view",
   GENERATE_REPORTS: "reports.generate",
+  GENERATE_OWN_REPORTS: "reports.generate_own",
   MANAGE_STAFF: "staff.manage",
   MANAGE_DAILY_CODES: "daily_codes.manage",
   APPROVE_CORRECTIONS: "corrections.approve",
@@ -35,6 +36,7 @@ export const APP_PERMISSION_LABELS: Record<AppPermission, string> = {
   "attendance.correct": "Correct attendance",
   "audit_logs.view": "View audit logs",
   "reports.generate": "Generate reports",
+  "reports.generate_own": "Export your own attendance reports",
   "staff.manage": "Manage staff records",
   "daily_codes.manage": "Manage daily access codes",
   "corrections.approve": "Approve attendance corrections",
@@ -69,6 +71,7 @@ const ROLE_PERMISSIONS: Record<AppRole, readonly AppPermission[]> = {
     APP_PERMISSIONS.VIEW_OWN_PROFILE,
     APP_PERMISSIONS.RECORD_OWN_ATTENDANCE,
     APP_PERMISSIONS.VIEW_OWN_ATTENDANCE,
+    APP_PERMISSIONS.GENERATE_OWN_REPORTS,
     APP_PERMISSIONS.SUBMIT_OWN_CORRECTIONS,
   ],
 };

@@ -174,6 +174,12 @@ async function setupDatabase() {
   await applyMigration("20261128180000_configurable_work_schedules.sql");
   await applyMigration("20261128190000_centre_local_schedule_effective_dates.sql");
   await applyMigration("20261128190000_centre_local_schedule_effective_dates.sql");
+  await applyMigration("20261128191000_hr_attendance_dashboard.sql");
+  await applyMigration("20261128191000_hr_attendance_dashboard.sql");
+  await applyMigration("20261128192000_attendance_reports.sql");
+  await applyMigration("20261128192000_attendance_reports.sql");
+  await applyMigration("20261128193000_attendance_correction_workflow.sql");
+  await applyMigration("20261128193000_attendance_correction_workflow.sql");
 
   await database.query(
     `INSERT INTO auth.users (id, email) VALUES
@@ -257,9 +263,12 @@ async function setupDatabase() {
   const corrections = await database.query(
     `INSERT INTO public.attendance_corrections
        (attendance_day_id, requested_by_staff_id, action,
-        proposed_event_type, proposed_occurred_at, reason)
-     VALUES ($1, $2, 'insert', 'check_in', now(), 'Missed check-in'),
-            ($3, $4, 'insert', 'check_in', now(), 'Missed check-in')
+        proposed_event_type, proposed_occurred_at, reason,
+        supporting_explanation)
+     VALUES ($1, $2, 'insert', 'check_in', now(), 'Missed check-in',
+             'The original attendance action was forgotten.'),
+            ($3, $4, 'insert', 'check_in', now(), 'Missed check-in',
+             'The original attendance action was forgotten.')
      RETURNING id, requested_by_staff_id`,
     [
       ids.attendanceDayA,
@@ -695,8 +704,10 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
         database.query(
           `INSERT INTO public.attendance_corrections
              (attendance_day_id, requested_by_staff_id, action,
-              proposed_event_type, proposed_occurred_at, reason)
-           VALUES ($1, $2, 'insert', 'break_start', now(), 'Missed break')`,
+              proposed_event_type, proposed_occurred_at, reason,
+              supporting_explanation)
+           VALUES ($1, $2, 'insert', 'break_start', now(), 'Missed break',
+                   'The break event was not recorded at the time.')`,
           [ids.attendanceDayA, ids.staffRecordA],
         ),
     );
@@ -724,8 +735,10 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
       database.query(
         `INSERT INTO public.attendance_corrections
            (attendance_day_id, requested_by_staff_id, action,
-            proposed_event_type, proposed_occurred_at, reason)
-         VALUES ($1, $2, 'insert', 'break_start', now(), 'Cross-staff request')`,
+            proposed_event_type, proposed_occurred_at, reason,
+            supporting_explanation)
+         VALUES ($1, $2, 'insert', 'break_start', now(), 'Cross-staff request',
+                 'This request must not be allowed for another staff member.')`,
         [ids.attendanceDayB, ids.staffRecordB],
       ),
     );
@@ -1635,7 +1648,297 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
         );
       } finally {
         await database.exec("SET TIME ZONE 'UTC'");
+        await database.query(
+          "UPDATE public.centres SET timezone = 'UTC' WHERE id = $1",
+          [ids.centreA],
+        );
       }
+    },
+  );
+
+  await t.test(
+    "attendance dashboard returns filtered statistics and enforces centre scope",
+    async () => {
+      const { rows } = await asRole(ids.hr, "authenticated", () =>
+        database.query(
+          `SELECT public.admin_get_attendance_dashboard(
+            current_date, NULL, NULL, NULL, 'all'
+          ) AS report`,
+        ),
+      );
+      assert.equal(rows[0].report.stats.total_staff, 2);
+      assert.equal(rows[0].report.stats.present, 2);
+      assert.equal(rows[0].report.rows.length, 2);
+      assert.equal(rows[0].report.centres.length, 2);
+
+      const staffFilter = await asRole(ids.hr, "authenticated", () =>
+        database.query(
+          `SELECT public.admin_get_attendance_dashboard(
+            current_date, 'A-001', NULL, NULL, 'all'
+          ) AS report`,
+        ),
+      );
+      assert.equal(staffFilter.rows[0].report.stats.total_staff, 1);
+      assert.equal(staffFilter.rows[0].report.rows[0].staff_id, ids.staffRecordA);
+
+      const statusFilter = await asRole(ids.hr, "authenticated", () =>
+        database.query(
+          `SELECT public.admin_get_attendance_dashboard(
+            current_date, NULL, NULL, NULL, 'checked_out'
+          ) AS report`,
+        ),
+      );
+      assert.equal(statusFilter.rows[0].report.stats.total_staff, 2);
+      assert.ok(statusFilter.rows[0].report.rows.length > 0);
+      assert.ok(
+        statusFilter.rows[0].report.rows.every(
+          (row) => row.attendance_state === "checked_out",
+        ),
+      );
+
+      const managerReport = await asRole(
+        ids.manager,
+        "authenticated",
+        () =>
+          database.query(
+            `SELECT public.admin_get_attendance_dashboard(
+              current_date, NULL, NULL, NULL, 'all'
+            ) AS report`,
+          ),
+      );
+      assert.equal(managerReport.rows[0].report.stats.total_staff, 1);
+      assert.deepEqual(
+        managerReport.rows[0].report.centres.map((centre) => centre.id),
+        [ids.centreA],
+      );
+
+      await assert.rejects(
+        asRole(ids.manager, "authenticated", () =>
+          database.query(
+            `SELECT public.admin_get_attendance_dashboard(
+              current_date, NULL, $1, NULL, 'all'
+            )`,
+            [ids.centreB],
+          ),
+        ),
+        (error) => error.code === "42501",
+      );
+      await assert.rejects(
+        asRole(ids.staffA, "authenticated", () =>
+          database.query(
+            `SELECT public.admin_get_attendance_dashboard(
+              current_date, NULL, NULL, NULL, 'all'
+            )`,
+          ),
+        ),
+        (error) => error.code === "42501",
+      );
+    },
+  );
+
+  await t.test(
+    "attendance reports filter rows and keep staff exports self-scoped",
+    async () => {
+      const { rows } = await asRole(ids.hr, "authenticated", () =>
+        database.query(
+          `SELECT public.admin_get_attendance_report(
+            'daily', current_date, current_date,
+            NULL, NULL, NULL, 'all'
+          ) AS report`,
+        ),
+      );
+      assert.equal(rows[0].report.row_count, 2);
+      assert.equal(rows[0].report.rows.length, 2);
+
+      const ownStaffReport = await asRole(
+        ids.staffA,
+        "authenticated",
+        () =>
+          database.query(
+            `SELECT public.admin_get_attendance_report(
+              'individual_staff', current_date, current_date,
+              $1, NULL, NULL, 'all'
+            ) AS report`,
+            [ids.staffRecordA],
+          ),
+      );
+      assert.equal(ownStaffReport.rows[0].report.row_count, 1);
+      assert.ok(
+        ownStaffReport.rows[0].report.rows.every(
+          (row) => row.staff_id === ids.staffRecordA,
+        ),
+      );
+
+      await assert.rejects(
+        asRole(ids.staffA, "authenticated", () =>
+          database.query(
+            `SELECT public.admin_get_attendance_report(
+              'individual_staff', current_date, current_date,
+              $1, NULL, NULL, 'all'
+            )`,
+            [ids.staffRecordB],
+          ),
+        ),
+        (error) => error.code === "42501",
+      );
+      await assert.rejects(
+        asRole(ids.manager, "authenticated", () =>
+          database.query(
+            `SELECT public.admin_get_attendance_report(
+              'centre', current_date - 2, current_date - 2,
+              NULL, $1, NULL, 'all'
+            )`,
+            [ids.centreB],
+          ),
+        ),
+        (error) => error.code === "42501",
+      );
+    },
+  );
+
+  await t.test(
+    "attendance correction workflow audits reviews without changing official events",
+    async () => {
+      const originalEventResult = await database.query(
+        `SELECT id, event_type, occurred_at
+         FROM public.attendance_events
+         WHERE attendance_day_id = $1
+         ORDER BY occurred_at, id
+         LIMIT 1`,
+        [ids.attendanceDayA],
+      );
+      const originalEvent = originalEventResult.rows[0];
+      assert.ok(originalEvent);
+
+      const missingEvent = await asRole(
+        ids.staffA,
+        "authenticated",
+        () =>
+          database.query(
+            `SELECT public.request_attendance_correction(
+              $1, NULL, 'check_out', current_date, time '17:00',
+              'Forgot to check out',
+              'I left after the scheduled shift but missed the checkout action.'
+            ) AS id`,
+            [ids.attendanceDayA],
+          ),
+      );
+      const missingEventCorrectionId = missingEvent.rows[0].id;
+
+      const changedTime = await asRole(ids.staffA, "authenticated", () =>
+        database.query(
+          `SELECT public.request_attendance_correction(
+            $1, $2, $3, current_date, time '18:00',
+            'Recorded event time was incorrect',
+            'The recorded event time does not match the time I actually returned.'
+          ) AS id`,
+          [
+            ids.attendanceDayA,
+            originalEvent.id,
+            originalEvent.event_type,
+          ],
+        ),
+      );
+      const changedTimeCorrectionId = changedTime.rows[0].id;
+
+      await assert.rejects(
+        asRole(ids.staffA, "authenticated", () =>
+          database.query(
+            `SELECT public.review_attendance_correction(
+              $1, 'approved', 'Self review must be denied.'
+            )`,
+            [missingEventCorrectionId],
+          ),
+        ),
+        (error) => error.code === "42501",
+      );
+
+      await asRole(ids.manager, "authenticated", () =>
+        database.query(
+          `SELECT public.review_attendance_correction(
+            $1, 'rejected', 'Please submit a clearer explanation.'
+          )`,
+          [missingEventCorrectionId],
+        ),
+      );
+      await asRole(ids.manager, "authenticated", () =>
+        database.query(
+          `SELECT public.review_attendance_correction(
+            $1, 'approved', 'Approved after verification.'
+          )`,
+          [changedTimeCorrectionId],
+        ),
+      );
+
+      const reviewedRows = await database.query(
+        `SELECT id, attendance_event_id, action, proposed_event_type,
+                proposed_occurred_at, reason, supporting_explanation, status,
+                reviewed_by_profile_id, reviewed_at, reviewer_comment
+         FROM public.attendance_corrections
+         WHERE id = ANY($1::uuid[])
+         ORDER BY id`,
+        [[missingEventCorrectionId, changedTimeCorrectionId]],
+      );
+      assert.equal(reviewedRows.rowCount, 2);
+      assert.ok(
+        reviewedRows.rows.every(
+          (row) =>
+            row.reviewed_by_profile_id === ids.manager && row.reviewed_at,
+        ),
+      );
+      assert.ok(
+        reviewedRows.rows.some(
+          (row) =>
+            row.attendance_event_id === null &&
+            row.action === "insert" &&
+            row.status === "rejected",
+        ),
+      );
+      assert.ok(
+        reviewedRows.rows.some(
+          (row) =>
+            row.attendance_event_id === originalEvent.id &&
+            row.action === "update" &&
+            row.status === "approved" &&
+            row.supporting_explanation.length > 10,
+        ),
+      );
+
+      const originalEventAfterReview = await database.query(
+        `SELECT event_type, occurred_at
+         FROM public.attendance_events
+         WHERE id = $1`,
+        [originalEvent.id],
+      );
+      assert.deepEqual(originalEventAfterReview.rows[0], {
+        event_type: originalEvent.event_type,
+        occurred_at: originalEvent.occurred_at,
+      });
+
+      const auditEntries = await database.query(
+        `SELECT action, actor_profile_id, entity_id
+         FROM public.audit_logs
+         WHERE entity_table = 'attendance_corrections'
+           AND entity_id = ANY($1::uuid[])`,
+        [[missingEventCorrectionId, changedTimeCorrectionId]],
+      );
+      assert.deepEqual(
+        auditEntries.rows.map((row) => row.action).sort(),
+        [
+          "attendance_correction_approved",
+          "attendance_correction_rejected",
+          "attendance_correction_submitted",
+          "attendance_correction_submitted",
+        ],
+      );
+      assert.equal(
+        auditEntries.rows.filter(
+          (row) =>
+            row.action === "attendance_correction_submitted" &&
+            row.actor_profile_id === ids.staffA,
+        ).length,
+        2,
+      );
     },
   );
 });

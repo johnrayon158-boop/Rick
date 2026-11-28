@@ -8,7 +8,7 @@ import { APP_ROLE_LABELS } from "@/types/auth";
 interface AppHeaderProps {
   fullName: string;
   role: AppRole;
-  section?: "dashboard" | "staff" | "daily-codes" | "attendance";
+  section?: "dashboard" | "staff" | "daily-codes" | "attendance" | "reports";
 }
 
 export function AppHeader({
@@ -25,6 +25,10 @@ export function AppHeader({
     role,
     APP_PERMISSIONS.RECORD_OWN_ATTENDANCE,
   );
+  const canViewReports =
+    hasPermission(role, APP_PERMISSIONS.GENERATE_REPORTS) ||
+    hasPermission(role, APP_PERMISSIONS.VIEW_CENTRE_ATTENDANCE) ||
+    hasPermission(role, APP_PERMISSIONS.GENERATE_OWN_REPORTS);
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-white/95 px-4 py-3 backdrop-blur sm:px-6 lg:px-8">
@@ -34,6 +38,7 @@ export function AppHeader({
             canManageDailyCodes={canManageDailyCodes}
             canManageStaff={canManageStaff}
             canRecordAttendance={canRecordAttendance}
+            canViewReports={canViewReports}
             section={section}
           />
           <JwlLogo compact href="/dashboard" />

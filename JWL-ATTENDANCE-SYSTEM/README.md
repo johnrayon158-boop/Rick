@@ -133,6 +133,13 @@ timezone. Schedule effective dates are defaulted and validated against the
 selected centre's local date. Schedule edits are captured by the existing
 immutable audit log.
 
+The HR, Super Admin, and Centre Manager dashboard uses the
+`20261128191000_hr_attendance_dashboard.sql` RPC for daily statistics and
+attendance rows. Centre Managers are restricted to centres they manage. The
+dashboard supports date, staff name/ID, centre, department, and status filters,
+with optional 30-second refresh. Attendance dates and event display times use
+each centre's local timezone.
+
 New Supabase Auth users receive a profile with the `STAFF` role. The supported
 application roles are `SUPER_ADMIN`, `HR_MANAGER`, `CENTRE_MANAGER`, and
 `STAFF`; role membership is read from `profiles`/`roles` on the server and is

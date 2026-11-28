@@ -8,16 +8,21 @@ export function MobileNavigation({
   canManageStaff,
   canManageDailyCodes,
   canRecordAttendance,
+  canViewReports,
   section,
 }: {
   canManageStaff: boolean;
   canManageDailyCodes: boolean;
   canRecordAttendance: boolean;
-  section: "dashboard" | "staff" | "daily-codes" | "attendance";
+  canViewReports: boolean;
+  section: "dashboard" | "staff" | "daily-codes" | "attendance" | "reports";
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const navigation = [
     { href: "/dashboard#overview", label: "Overview" },
+    ...(canViewReports
+      ? [{ href: "/reports", label: "Attendance reports" }]
+      : []),
     ...(canManageStaff ? [{ href: "/staff", label: "Staff management" }] : []),
     ...(canManageDailyCodes
       ? [{ href: "/daily-codes", label: "Daily access code" }]
@@ -34,6 +39,7 @@ export function MobileNavigation({
     if (section === "staff") return href === "/staff";
     if (section === "daily-codes") return href === "/daily-codes";
     if (section === "attendance") return href === "/attendance";
+    if (section === "reports") return href === "/reports";
     return false;
   }
 

@@ -5,7 +5,7 @@ import type { AppRole } from "@/types/auth";
 
 interface AppSidebarProps {
   role: AppRole;
-  section?: "dashboard" | "staff" | "daily-codes" | "attendance";
+  section?: "dashboard" | "staff" | "daily-codes" | "attendance" | "reports";
 }
 
 export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
@@ -18,8 +18,15 @@ export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
     role,
     APP_PERMISSIONS.RECORD_OWN_ATTENDANCE,
   );
+  const canViewReports =
+    hasPermission(role, APP_PERMISSIONS.GENERATE_REPORTS) ||
+    hasPermission(role, APP_PERMISSIONS.VIEW_CENTRE_ATTENDANCE) ||
+    hasPermission(role, APP_PERMISSIONS.GENERATE_OWN_REPORTS);
   const navigation = [
     { href: "/dashboard#overview", label: "Overview", initial: "O" },
+    ...(canViewReports
+      ? [{ href: "/reports", label: "Attendance reports", initial: "R" }]
+      : []),
     ...(canManageStaff
       ? [{ href: "/staff", label: "Staff management", initial: "S" }]
       : []),
@@ -38,6 +45,7 @@ export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
     if (section === "staff") return href === "/staff";
     if (section === "daily-codes") return href === "/daily-codes";
     if (section === "attendance") return href === "/attendance";
+    if (section === "reports") return href === "/reports";
     return false;
   }
 

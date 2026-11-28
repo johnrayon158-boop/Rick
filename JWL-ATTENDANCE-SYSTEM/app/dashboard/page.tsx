@@ -3,11 +3,84 @@ import { AppHeader } from "@/components/layout/app-header";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import { PermissionsCard } from "@/components/dashboard/permissions-card";
 import { ProfileSummaryCard } from "@/components/dashboard/profile-summary-card";
-import { requireUserContext } from "@/lib/supabase/auth";
+import { AttendanceDashboard } from "@/components/dashboard/attendance-dashboard";
 import { APP_ROLE_LABELS } from "@/types/auth";
+import {
+  ATTENDANCE_DASHBOARD_FILTER_STATUSES,
+  type AttendanceDashboardFilters,
+} from "@/types/attendance-dashboard";
+import { getDateInTimeZone } from "@/lib/time-zone";
+import { getAttendanceDashboard } from "@/services/attendance-dashboard";
+import { requireUserContext } from "@/lib/supabase/auth";
+import { z } from "zod";
 
-async function DashboardContent() {
+type DashboardSearchParams = Record<string, string | string[] | undefined>;
+
+function getSingleValue(value: string | string[] | undefined) {
+  return typeof value === "string" ? value : "";
+}
+
+function parseDashboardFilters(
+  params: DashboardSearchParams,
+): AttendanceDashboardFilters {
+  const parsedDate = z.iso.date().safeParse(getSingleValue(params.date));
+  const parsedCentre = z.uuid().safeParse(getSingleValue(params.centre));
+  const parsedDepartment = z.uuid().safeParse(
+    getSingleValue(params.department),
+  );
+  const parsedStatus = z
+    .enum(ATTENDANCE_DASHBOARD_FILTER_STATUSES)
+    .safeParse(getSingleValue(params.status));
+
+  return {
+    date: parsedDate.success ? parsedDate.data : getDateInTimeZone("UTC"),
+    staff: getSingleValue(params.staff).trim().slice(0, 100),
+    centre: parsedCentre.success ? parsedCentre.data : "",
+    department: parsedDepartment.success ? parsedDepartment.data : "",
+    status: parsedStatus.success ? parsedStatus.data : "all",
+  };
+}
+
+async function DashboardContent({
+  searchParams,
+}: {
+  searchParams: Promise<DashboardSearchParams>;
+}) {
   const user = await requireUserContext();
+  const isAttendanceManager = [
+    "SUPER_ADMIN",
+    "HR_MANAGER",
+    "CENTRE_MANAGER",
+  ].includes(user.role);
+
+  if (isAttendanceManager) {
+    const filters = parseDashboardFilters(await searchParams);
+    const dashboard = await getAttendanceDashboard(filters);
+    const updatedAt = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "UTC",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZoneName: "short",
+    }).format(new Date());
+
+    return (
+      <div className="min-h-screen bg-background lg:flex">
+        <AppSidebar role={user.role} />
+        <div className="min-w-0 flex-1">
+          <AppHeader fullName={user.profile.full_name} role={user.role} />
+          <main className="px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+            <div className="mx-auto max-w-7xl">
+              <AttendanceDashboard
+                data={dashboard}
+                filters={filters}
+                updatedAt={updatedAt}
+              />
+            </div>
+          </main>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background lg:flex">
@@ -57,7 +130,11 @@ async function DashboardContent() {
   );
 }
 
-export default function DashboardPage() {
+export default function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<DashboardSearchParams>;
+}) {
   return (
     <Suspense
       fallback={
@@ -69,7 +146,7 @@ export default function DashboardPage() {
         </main>
       }
     >
-      <DashboardContent />
+      <DashboardContent searchParams={searchParams} />
     </Suspense>
   );
 }
