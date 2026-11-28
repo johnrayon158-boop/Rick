@@ -1,13 +1,14 @@
 import { JwlLogo } from "@/components/brand/jwl-logo";
 import { LogoutButton } from "@/components/auth/logout-button";
 import { MobileNavigation } from "@/components/layout/mobile-navigation";
+import { APP_PERMISSIONS, hasPermission } from "@/lib/auth/permissions";
 import type { AppRole } from "@/types/auth";
 import { APP_ROLE_LABELS } from "@/types/auth";
 
 interface AppHeaderProps {
   fullName: string;
   role: AppRole;
-  section?: "dashboard" | "staff";
+  section?: "dashboard" | "staff" | "daily-codes" | "attendance";
 }
 
 export function AppHeader({
@@ -15,14 +16,24 @@ export function AppHeader({
   role,
   section = "dashboard",
 }: AppHeaderProps) {
-  const canManageStaff = role === "SUPER_ADMIN" || role === "HR_MANAGER";
+  const canManageStaff = hasPermission(role, APP_PERMISSIONS.MANAGE_STAFF);
+  const canManageDailyCodes = hasPermission(
+    role,
+    APP_PERMISSIONS.MANAGE_DAILY_CODES,
+  );
+  const canRecordAttendance = hasPermission(
+    role,
+    APP_PERMISSIONS.RECORD_OWN_ATTENDANCE,
+  );
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-white/95 px-4 py-3 backdrop-blur sm:px-6 lg:px-8">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3 lg:hidden">
           <MobileNavigation
+            canManageDailyCodes={canManageDailyCodes}
             canManageStaff={canManageStaff}
+            canRecordAttendance={canRecordAttendance}
             section={section}
           />
           <JwlLogo compact href="/dashboard" />

@@ -3,32 +3,79 @@ import { Alert } from "@/components/ui/alert";
 import { AuthCard } from "@/components/auth/auth-card";
 import { LoginForm } from "@/components/auth/login-form";
 
-function AccountSetupNotice({
+type LoginSearchParams = Promise<{
+  auth_code?: string | string[];
+  auth_status?: string | string[];
+  error?: string | string[];
+  next?: string | string[];
+}>;
+
+function getLoginErrorMessage(error: string | undefined) {
+  switch (error) {
+    case "profile_missing":
+      return "Supabase accepted your sign-in, but this account has no JWL profile and role yet. Apply the database migrations and run the profile setup SQL in the README, then sign in again.";
+    case "email_not_confirmed":
+      return "Confirm your work email using the Supabase Auth email, then sign in again.";
+    case "user_banned":
+      return "This account is inactive. Contact your JWL administrator.";
+    case "rate_limited":
+      return "Too many sign-in attempts. Wait a few minutes and try again.";
+    case "invalid_credentials":
+      return "Email or password is incorrect. Confirm this account exists in the hosted Supabase project shown above, then set a new password in Supabase Auth if needed.";
+    case "invalid_input":
+      return "Enter a valid work email and password.";
+    case "auth_unavailable":
+      return "Unable to reach Supabase Auth. Check the connection and Supabase URL, then try again.";
+    case "auth_failed":
+      return "Supabase returned an unexpected sign-in error. Share the diagnostic code with your administrator, but never share your password.";
+    default:
+      return null;
+  }
+}
+
+function LoginFormContent({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string | string[] }>;
+  searchParams: LoginSearchParams;
 }) {
-  const { error } = use(searchParams);
-  const showProfileSetupError =
-    (Array.isArray(error) ? error[0] : error) === "profile_missing";
-
-  if (!showProfileSetupError) {
-    return null;
-  }
+  const { auth_code, auth_status, error, next } = use(searchParams);
+  const errorCode = Array.isArray(error) ? error[0] : error;
+  const diagnosticCode = Array.isArray(auth_code) ? auth_code[0] : auth_code;
+  const diagnosticStatus = Array.isArray(auth_status)
+    ? auth_status[0]
+    : auth_status;
+  const errorMessage = getLoginErrorMessage(errorCode);
+  const nextPath = Array.isArray(next) ? (next[0] ?? null) : (next ?? null);
 
   return (
-    <Alert className="mb-5" title="Account setup is incomplete" tone="error">
-      Supabase accepted your sign-in, but this account has no JWL profile and
-      role yet. Apply the database migrations and run the profile setup SQL in
-      the README, then sign in again.
-    </Alert>
+    <>
+      {errorMessage && (
+        <Alert
+          className="mb-5"
+          title={errorCode === "profile_missing" ? "Account setup is incomplete" : undefined}
+          tone="error"
+        >
+          {errorMessage}
+          {errorCode === "auth_failed" && diagnosticCode && (
+            <p className="mt-1 text-xs">
+              Diagnostic:{" "}
+              {diagnosticStatus && /^\d{3}$/.test(diagnosticStatus)
+                ? `HTTP ${diagnosticStatus}, `
+                : ""}
+              {diagnosticCode}
+            </p>
+          )}
+        </Alert>
+      )}
+      <LoginForm nextPath={nextPath} />
+    </>
   );
 }
 
 export default function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string | string[] }>;
+  searchParams: LoginSearchParams;
 }) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseHostname =
@@ -38,10 +85,6 @@ export default function LoginPage({
   const isLocalSupabase = ["localhost", "127.0.0.1"].includes(
     supabaseHostname ?? "",
   );
-  const isHostedDevelopment =
-    process.env.NODE_ENV === "development" &&
-    Boolean(supabaseUrl) &&
-    !isLocalSupabase;
 
   return (
     <AuthCard
@@ -58,16 +101,9 @@ export default function LoginPage({
           </dl>
         </Alert>
       )}
-      {isHostedDevelopment && (
-        <Alert className="mb-5" title="Connected to hosted Supabase" tone="info">
-          Only accounts created in this Supabase project can sign in here. The
-          local demo account is not created in hosted projects.
-        </Alert>
-      )}
       <Suspense fallback={null}>
-        <AccountSetupNotice searchParams={searchParams} />
+        <LoginFormContent searchParams={searchParams} />
       </Suspense>
-      <LoginForm />
     </AuthCard>
   );
 }

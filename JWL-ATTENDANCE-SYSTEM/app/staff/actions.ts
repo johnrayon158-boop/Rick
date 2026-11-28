@@ -39,15 +39,18 @@ function staffFormValues(formData: FormData) {
         enabled,
         startTime: enabled
           ? formString(formData, `schedule_${dayOfWeek}_start`)
-          : "09:00",
+          : "",
         endTime: enabled
           ? formString(formData, `schedule_${dayOfWeek}_end`)
-          : "17:00",
+          : "",
         endsNextDay:
           enabled &&
           formData.get(`schedule_${dayOfWeek}_overnight`) === "on",
         unpaidBreakMinutes: enabled
           ? Number(formString(formData, `schedule_${dayOfWeek}_break`) || 0)
+          : 0,
+        gracePeriodMinutes: enabled
+          ? Number(formString(formData, `schedule_${dayOfWeek}_grace`) || 0)
           : 0,
       };
     }),
@@ -189,10 +192,11 @@ export async function saveStaffAction(
       end_time: schedule.endTime,
       ends_next_day: schedule.endsNextDay,
       unpaid_break_minutes: schedule.unpaidBreakMinutes,
+      grace_period_minutes: schedule.gracePeriodMinutes,
     }));
 
   const { data: staffId, error: saveError } = await supabase.rpc(
-    "admin_save_staff_record",
+    "admin_save_staff_record_with_schedule_rules",
     {
       p_staff_id: values.staffId ?? null,
       p_profile_id: invitedUserId,

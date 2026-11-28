@@ -40,8 +40,15 @@ export async function updateSession(request: NextRequest) {
   const hasVerifiedSession =
     !error && typeof data?.claims?.sub === "string";
   const pathname = request.nextUrl.pathname;
-  const isProtectedRoute =
-    pathname === "/dashboard" || pathname.startsWith("/dashboard/");
+  const protectedRoutePrefixes = [
+    "/dashboard",
+    "/staff",
+    "/attendance",
+    "/daily-codes",
+  ];
+  const isProtectedRoute = protectedRoutePrefixes.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
 
   if (isProtectedRoute && !hasVerifiedSession) {
     const loginUrl = new URL("/login", request.url);

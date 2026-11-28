@@ -4,20 +4,58 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { StatusBadge } from "@/components/ui/status-badge";
-import {
-  Table,
-  TableCell,
-  TableHead,
-} from "@/components/ui/table";
 import type { StaffAttendanceResult } from "@/services/staff-management";
 
 function formatDuration(minutes: number) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-function formatEventLabel(eventType: string) {
-  return eventType.replaceAll("_", " ");
+function formatWorkDate(workDate: string) {
+  return new Intl.DateTimeFormat("en", {
+    dateStyle: "medium",
+    timeZone: "UTC",
+  }).format(new Date(`${workDate}T00:00:00Z`));
+}
+
+function formatTime(value: string | null, timeZone: string) {
+  if (!value) return "—";
+
+  return new Intl.DateTimeFormat("en", {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+  }).format(new Date(value));
+}
+
+function statusStyle(status: string) {
+  if (status === "On time" || status === "Overtime") {
+    return "bg-jwl-green/10 text-jwl-dark-green";
+  }
+  if (status === "Absent" || status === "Needs review") {
+    return "bg-red-50 text-red-800";
+  }
+  if (status === "Excused") return "bg-slate-100 text-slate-700";
+  if (status === "Late" || status === "Early departure") {
+    return "bg-jwl-gold/25 text-jwl-dark-green";
+  }
+  return "bg-jwl-sky/50 text-jwl-dark-green";
+}
+
+function Metric({
+  label,
+  value,
+}: {
+  label: string;
+  value: string;
+}) {
+  return (
+    <div className="rounded-xl bg-background p-3">
+      <dt className="text-xs font-semibold text-muted">{label}</dt>
+      <dd className="mt-1 font-bold tabular-nums text-jwl-dark-green">
+        {value}
+      </dd>
+    </div>
+  );
 }
 
 export function StaffAttendancePanel({
@@ -56,94 +94,113 @@ export function StaffAttendancePanel({
               {formatDuration(attendance.workedMinutes)}
             </p>
           </div>
+          <div className="rounded-xl bg-jwl-green/10 p-4">
+            <p className="text-xs font-bold uppercase tracking-wide text-muted">
+              Expected working time
+            </p>
+            <p className="mt-2 text-2xl font-bold text-jwl-dark-green">
+              {formatDuration(attendance.expectedMinutes)}
+            </p>
+          </div>
         </div>
 
         {attendance.days.length === 0 ? (
           <p className="rounded-xl border border-dashed border-line px-5 py-8 text-center text-sm text-muted">
-            No attendance has been recorded in the last 30 days.
+            No scheduled workdays or attendance records were found in the last
+            30 days.
           </p>
         ) : (
-          <Table aria-label="Staff attendance in the last 30 days">
-            <thead>
-              <tr>
-                <TableHead>Work date</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Events</TableHead>
-                <TableHead>Recorded hours</TableHead>
-              </tr>
-            </thead>
-            <tbody>
-              {attendance.days.map((day) => {
-                const minutes = day.events.reduce((sum, event, index) => {
-                  if (
-                    event.event_type !== "break_start" &&
-                    event.event_type !== "check_out"
-                  ) {
-                    return sum;
-                  }
-                  const previous = day.events[index - 1];
-                  if (
-                    !previous ||
-                    (previous.event_type !== "check_in" &&
-                      previous.event_type !== "break_end")
-                  ) {
-                    return sum;
-                  }
-                  const duration =
-                    new Date(event.occurred_at).getTime() -
-                    new Date(previous.occurred_at).getTime();
-                  return sum + Math.max(0, Math.floor(duration / 60_000));
-                }, 0);
+          <div className="space-y-4">
+            {attendance.days.map((day) => (
+              <article
+                className="rounded-2xl border border-line p-4"
+                key={day.id}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="font-bold text-jwl-dark-green">
+                    {formatWorkDate(day.work_date)}
+                  </h3>
+                  <span
+                    className={`rounded-full px-3 py-1 text-xs font-bold ${statusStyle(day.attendance_status)}`}
+                  >
+                    {day.attendance_status}
+                  </span>
+                </div>
 
-                return (
-                  <tr key={day.id}>
-                    <TableCell>
-                      {new Date(`${day.work_date}T12:00:00`).toLocaleDateString(
-                        undefined,
-                        {
-                          year: "numeric",
-                          month: "short",
-                          day: "numeric",
-                        },
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge status={day.status} />
-                    </TableCell>
-                    <TableCell>
-                      {day.events.length ? (
-                        <ul className="space-y-1">
-                          {day.events.map((event, index) => (
-                            <li
-                              className="text-xs text-muted"
-                              key={`${day.id}-${event.occurred_at}-${index}`}
-                            >
-                              <span className="font-semibold capitalize text-jwl-dark-green">
-                                {formatEventLabel(event.event_type)}
-                              </span>
-                              <span className="ml-2">
-                                {new Date(event.occurred_at).toLocaleTimeString(
-                                  undefined,
-                                  { hour: "2-digit", minute: "2-digit" },
-                                )}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <span className="text-xs text-muted">No events</span>
-                      )}
-                    </TableCell>
-                    <TableCell>{formatDuration(minutes)}</TableCell>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </Table>
+                <dl className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <Metric
+                    label="Arrival"
+                    value={formatTime(day.arrival_at, day.time_zone)}
+                  />
+                  <Metric
+                    label="Minutes late"
+                    value={
+                      day.late_minutes === null ? "—" : `${day.late_minutes} min`
+                    }
+                  />
+                  <Metric
+                    label="Break duration"
+                    value={formatDuration(day.break_minutes)}
+                  />
+                  <Metric
+                    label="Worked"
+                    value={formatDuration(day.worked_minutes)}
+                  />
+                  <Metric
+                    label="Expected"
+                    value={
+                      day.expected_minutes === null
+                        ? "—"
+                        : formatDuration(day.expected_minutes)
+                    }
+                  />
+                  <Metric
+                    label="Early departure"
+                    value={
+                      day.early_departure_minutes === null
+                        ? "—"
+                        : `${day.early_departure_minutes} min`
+                    }
+                  />
+                  <Metric
+                    label="Overtime"
+                    value={
+                      day.overtime_minutes === null
+                        ? "—"
+                        : `${day.overtime_minutes} min`
+                    }
+                  />
+                  <Metric
+                    label="Departure"
+                    value={formatTime(day.departure_at, day.time_zone)}
+                  />
+                </dl>
+
+                {day.events.length > 0 && (
+                  <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-2 border-t border-line pt-3">
+                    {day.events.map((event, index) => (
+                      <li
+                        className="text-xs text-muted"
+                        key={`${day.id}-${event.occurred_at}-${index}`}
+                      >
+                        <span className="font-semibold capitalize text-jwl-dark-green">
+                          {event.event_type.replaceAll("_", " ")}
+                        </span>
+                        <span className="ml-2">
+                          {formatTime(event.occurred_at, day.time_zone)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </article>
+            ))}
+          </div>
         )}
         <p className="mt-3 text-xs leading-5 text-muted">
-          Hours are calculated from attendance events and exclude recorded
-          breaks. Incomplete shifts may not include current ongoing time.
+          Times are interpreted in the employee&apos;s centre timezone.
+          Expected working time subtracts the scheduled unpaid break. Actual
+          break and worked time come from immutable attendance events.
         </p>
       </CardContent>
     </Card>

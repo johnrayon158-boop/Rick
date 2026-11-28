@@ -4,13 +4,23 @@ const scheduleDaySchema = z
   .object({
     dayOfWeek: z.number().int().min(0).max(6),
     enabled: z.boolean(),
-    startTime: z.string().regex(/^\d{2}:\d{2}$/),
-    endTime: z.string().regex(/^\d{2}:\d{2}$/),
+    startTime: z.string().regex(/^\d{2}:\d{2}$/).or(z.literal("")),
+    endTime: z.string().regex(/^\d{2}:\d{2}$/).or(z.literal("")),
     endsNextDay: z.boolean(),
     unpaidBreakMinutes: z.number().int().min(0).max(720),
+    gracePeriodMinutes: z.number().int().min(0).max(180),
   })
   .superRefine((day, context) => {
     if (!day.enabled) {
+      return;
+    }
+
+    if (!day.startTime || !day.endTime) {
+      context.addIssue({
+        code: "custom",
+        message: "Set a start and end time for each scheduled day.",
+        path: ["startTime"],
+      });
       return;
     }
 

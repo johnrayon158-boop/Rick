@@ -13,8 +13,13 @@ import {
 } from "@/components/ui/card";
 import { FieldError, TextInput } from "@/components/ui/input";
 import { Table, TableHead } from "@/components/ui/table";
+import { getDateInTimeZone } from "@/lib/time-zone";
 import type { StaffEditorRecord } from "@/services/staff-management";
-import type { StaffScheduleRecord, StaffSelectOption } from "@/types/staff";
+import type {
+  StaffCentreOption,
+  StaffScheduleRecord,
+  StaffSelectOption,
+} from "@/types/staff";
 import type { StaffEmploymentStatus } from "@/validators/staff";
 
 const dayNames = [
@@ -46,7 +51,7 @@ function activeScheduleForDay(
 interface StaffFormProps {
   staff: StaffEditorRecord | null;
   departments: StaffSelectOption[];
-  centres: StaffSelectOption[];
+  centres: StaffCentreOption[];
   effectiveFrom: string;
 }
 
@@ -62,6 +67,22 @@ export function StaffForm({
   );
   const [enabledDays, setEnabledDays] = useState(
     initialSchedules.map((schedule) => Boolean(schedule)),
+  );
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState(
+    staff?.department.id ?? "",
+  );
+  const [selectedCentreId, setSelectedCentreId] = useState(
+    staff?.centre.id ?? "",
+  );
+  const [effectiveDate, setEffectiveDate] = useState(effectiveFrom);
+  const [minimumEffectiveDate, setMinimumEffectiveDate] =
+    useState(effectiveFrom);
+  const [effectiveDateChanged, setEffectiveDateChanged] = useState(false);
+  const selectedDepartment = departments.find(
+    (option) => option.id === selectedDepartmentId,
+  );
+  const selectedCentre = centres.find(
+    (option) => option.id === selectedCentreId,
   );
   const departmentOptions = departments.filter(
     (option) => option.is_active || option.id === staff?.department.id,
@@ -213,6 +234,7 @@ export function StaffForm({
               defaultValue={staff?.department.id ?? ""}
               id="departmentId"
               name="departmentId"
+              onChange={(event) => setSelectedDepartmentId(event.target.value)}
               required
             >
               <option disabled value="">
@@ -237,6 +259,23 @@ export function StaffForm({
               defaultValue={staff?.centre.id ?? ""}
               id="centreId"
               name="centreId"
+              onChange={(event) => {
+                const centreId = event.target.value;
+                setSelectedCentreId(centreId);
+                const centre = centres.find(
+                  (option) => option.id === centreId,
+                );
+                if (centre) {
+                  const localEffectiveDate = getDateInTimeZone(
+                    centre.timezone,
+                    staff ? 1 : 0,
+                  );
+                  setMinimumEffectiveDate(localEffectiveDate);
+                  if (!effectiveDateChanged) {
+                    setEffectiveDate(localEffectiveDate);
+                  }
+                }
+              }}
               required
             >
               <option disabled value="">
@@ -280,7 +319,10 @@ export function StaffForm({
           <CardTitle>Weekly work schedule</CardTitle>
           <p className="mt-1 text-sm leading-6 text-muted">
             Set an effective date and choose up to one shift for each weekday.
-            Existing schedules remain in the audit history.
+            Schedules apply to {selectedDepartment?.name ?? "the selected department"} at{" "}
+            {selectedCentre?.name ?? "the selected centre"}. Times use the centre&apos;s{" "}
+            {selectedCentre?.timezone ?? "local"} timezone. Existing schedules
+            remain in the audit history.
           </p>
         </CardHeader>
         <CardContent>
@@ -292,9 +334,13 @@ export function StaffForm({
               Effective from
             </label>
             <TextInput
-              defaultValue={effectiveFrom}
+              onChange={(event) => {
+                setEffectiveDate(event.target.value);
+                setEffectiveDateChanged(true);
+              }}
+              value={effectiveDate}
               id="effectiveFrom"
-              min={effectiveFrom}
+              min={minimumEffectiveDate}
               name="effectiveFrom"
               required
               type="date"
@@ -309,6 +355,7 @@ export function StaffForm({
                 <TableHead>End</TableHead>
                 <TableHead>Overnight</TableHead>
                 <TableHead>Unpaid break (min)</TableHead>
+                <TableHead>Grace (min)</TableHead>
               </tr>
             </thead>
             <tbody>
@@ -342,7 +389,7 @@ export function StaffForm({
                       <input
                         aria-label={`${dayName} start time`}
                         className={selectClassName}
-                        defaultValue={schedule?.start_time.slice(0, 5) ?? "09:00"}
+                        defaultValue={schedule?.start_time.slice(0, 5) ?? ""}
                         disabled={!enabled}
                         name={`schedule_${dayOfWeek}_start`}
                         type="time"
@@ -352,7 +399,7 @@ export function StaffForm({
                       <input
                         aria-label={`${dayName} end time`}
                         className={selectClassName}
-                        defaultValue={schedule?.end_time.slice(0, 5) ?? "17:00"}
+                        defaultValue={schedule?.end_time.slice(0, 5) ?? ""}
                         disabled={!enabled}
                         name={`schedule_${dayOfWeek}_end`}
                         type="time"
@@ -369,7 +416,7 @@ export function StaffForm({
                     </td>
                     <td className="border-t border-line px-2 py-2">
                       <input
-                        aria-label={`${dayName} unpaid break in minutes`}
+                        aria-label={`${dayName} scheduled unpaid break in minutes`}
                         className={`${selectClassName} min-w-24`}
                         defaultValue={schedule?.unpaid_break_minutes ?? 0}
                         disabled={!enabled}
@@ -379,11 +426,27 @@ export function StaffForm({
                         type="number"
                       />
                     </td>
+                    <td className="border-t border-line px-2 py-2">
+                      <input
+                        aria-label={`${dayName} late arrival grace period in minutes`}
+                        className={`${selectClassName} min-w-24`}
+                        defaultValue={schedule?.grace_period_minutes ?? 0}
+                        disabled={!enabled}
+                        max={180}
+                        min={0}
+                        name={`schedule_${dayOfWeek}_grace`}
+                        type="number"
+                      />
+                    </td>
                   </tr>
                 );
               })}
             </tbody>
           </Table>
+          <p className="mt-3 text-xs leading-5 text-muted">
+            The unpaid break value is the expected daily break allowance.
+            Actual break duration is calculated from recorded break events.
+          </p>
         </CardContent>
       </Card>
 

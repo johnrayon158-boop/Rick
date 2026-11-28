@@ -5,8 +5,10 @@ import { APP_PERMISSIONS } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/authorization";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import { getDateInTimeZone } from "@/lib/time-zone";
 import type {
   StaffAttendanceDay,
+  StaffCentreOption,
   StaffDirectoryItem,
   StaffScheduleRecord,
   StaffSelectOption,
@@ -42,11 +44,13 @@ const staffDirectorySchema = z.object({
 
 const scheduleSchema = z.object({
   id: z.uuid(),
+  department_id: z.uuid(),
   day_of_week: z.number().int().min(0).max(6),
   start_time: z.string(),
   end_time: z.string(),
   ends_next_day: z.boolean(),
   unpaid_break_minutes: z.number().int().min(0).max(720),
+  grace_period_minutes: z.number().int().min(0).max(180),
   effective_from: z.iso.date(),
   effective_to: z.iso.date().nullable(),
 });
@@ -58,16 +62,43 @@ const selectOptionSchema = z.object({
   is_active: z.boolean(),
 });
 
-const attendanceDaySchema = z.object({
-  id: z.uuid(),
-  work_date: z.iso.date(),
-  status: z.enum(["in_progress", "complete", "review_required", "excused"]),
+const centreSelectOptionSchema = selectOptionSchema.extend({
+  timezone: z.string(),
 });
 
-const attendanceEventSchema = z.object({
-  attendance_day_id: z.uuid(),
-  event_type: z.enum(["check_in", "check_out", "break_start", "break_end"]),
-  occurred_at: z.iso.datetime(),
+const attendanceSummarySchema = z.object({
+  work_date: z.iso.date(),
+  time_zone: z.string(),
+  attendance_day_id: z.uuid().nullable(),
+  day_status: z
+    .enum(["in_progress", "complete", "review_required", "excused"])
+    .nullable(),
+  arrival_at: z.iso.datetime().nullable(),
+  departure_at: z.iso.datetime().nullable(),
+  late_minutes: z.number().int().nullable(),
+  break_minutes: z.number().int().nonnegative(),
+  worked_minutes: z.number().int().nonnegative(),
+  expected_minutes: z.number().int().nonnegative().nullable(),
+  early_departure_minutes: z.number().int().nonnegative().nullable(),
+  overtime_minutes: z.number().int().nonnegative().nullable(),
+  attendance_status: z.enum([
+    "Absent",
+    "Excused",
+    "Needs review",
+    "Incomplete",
+    "In progress",
+    "Unscheduled",
+    "Late",
+    "Early departure",
+    "Overtime",
+    "On time",
+  ]),
+  events: z.array(
+    z.object({
+      event_type: z.enum(["check_in", "check_out", "break_start", "break_end"]),
+      occurred_at: z.iso.datetime(),
+    }),
+  ),
 });
 
 export interface StaffDirectoryFilters {
@@ -88,6 +119,7 @@ export interface StaffDirectoryResult {
 export interface StaffEditorRecord extends StaffDirectoryItem {
   email: string;
   schedules: StaffScheduleRecord[];
+  centreTimeZone: string;
   scheduleEffectiveFrom: string;
 }
 
@@ -96,12 +128,14 @@ export interface StaffAttendanceResult {
   completedDays: number;
   exceptionDays: number;
   workedMinutes: number;
+  expectedMinutes: number;
 }
 
-export function getScheduleEffectiveFrom(daysAhead = 0): string {
-  const date = new Date();
-  date.setUTCDate(date.getUTCDate() + daysAhead);
-  return date.toISOString().slice(0, 10);
+export function getScheduleEffectiveFrom(
+  daysAhead = 0,
+  timeZone = "UTC",
+): string {
+  return getDateInTimeZone(timeZone, daysAhead);
 }
 
 function parseRecords<TSchema extends z.ZodType>(
@@ -158,7 +192,7 @@ export async function getStaffDirectory(
 
 export async function getStaffSelectOptions(): Promise<{
   departments: StaffSelectOption[];
-  centres: StaffSelectOption[];
+  centres: StaffCentreOption[];
 }> {
   await requirePermission(APP_PERMISSIONS.MANAGE_STAFF);
   const supabase = await createClient();
@@ -167,7 +201,10 @@ export async function getStaffSelectOptions(): Promise<{
       .from("departments")
       .select("id, code, name, is_active")
       .order("name"),
-    supabase.from("centres").select("id, code, name, is_active").order("name"),
+    supabase
+      .from("centres")
+      .select("id, code, name, is_active, timezone")
+      .order("name"),
   ]);
 
   if (departments.error) throw departments.error;
@@ -179,7 +216,11 @@ export async function getStaffSelectOptions(): Promise<{
       departments.data,
       "departments",
     ),
-    centres: parseRecords(selectOptionSchema, centres.data, "centres"),
+    centres: parseRecords(
+      centreSelectOptionSchema,
+      centres.data,
+      "centres",
+    ),
   };
 }
 
@@ -191,7 +232,7 @@ export async function getStaffForEditor(
   const { data, error } = await supabase
     .from("staff")
     .select(
-      "id, profile_id, employee_number, job_title, employment_status, hired_on, profile:profiles!staff_profile_id_fkey(full_name, phone), department:departments!staff_department_id_fkey(id, code, name), centre:centres!staff_centre_id_fkey(id, code, name)",
+      "id, profile_id, employee_number, job_title, employment_status, hired_on, profile:profiles!staff_profile_id_fkey(full_name, phone), department:departments!staff_department_id_fkey(id, code, name), centre:centres!staff_centre_id_fkey(id, code, name, timezone)",
     )
     .eq("id", staffId)
     .maybeSingle();
@@ -203,11 +244,17 @@ export async function getStaffForEditor(
   if (!staff.success) {
     throw new Error("Supabase returned invalid staff record data.");
   }
+  const centreTimeZone = z
+    .object({ timezone: z.string() })
+    .safeParse(data.centre);
+  if (!centreTimeZone.success) {
+    throw new Error("Supabase returned invalid staff centre timezone data.");
+  }
 
   const { data: scheduleData, error: scheduleError } = await supabase
     .from("work_schedules")
     .select(
-      "id, day_of_week, start_time, end_time, ends_next_day, unpaid_break_minutes, effective_from, effective_to",
+      "id, department_id, day_of_week, start_time, end_time, ends_next_day, unpaid_break_minutes, grace_period_minutes, effective_from, effective_to",
     )
     .eq("staff_id", staffId)
     .order("day_of_week")
@@ -230,7 +277,11 @@ export async function getStaffForEditor(
     ...staff.data,
     email: authUser.user.email ?? "",
     schedules,
-    scheduleEffectiveFrom: getScheduleEffectiveFrom(1),
+    centreTimeZone: centreTimeZone.data.timezone,
+    scheduleEffectiveFrom: getScheduleEffectiveFrom(
+      1,
+      centreTimeZone.data.timezone,
+    ),
   };
 }
 
@@ -239,95 +290,43 @@ export async function getStaffAttendance(
 ): Promise<StaffAttendanceResult> {
   await requirePermission(APP_PERMISSIONS.MANAGE_STAFF);
   const supabase = await createClient();
-  const from = new Date();
-  from.setUTCDate(from.getUTCDate() - 29);
-  const fromDate = from.toISOString().slice(0, 10);
-  const { data: dayData, error: dayError } = await supabase
-    .from("attendance_days")
-    .select("id, work_date, status")
-    .eq("staff_id", staffId)
-    .gte("work_date", fromDate)
-    .order("work_date", { ascending: false })
-    .limit(90);
-
-  if (dayError) throw dayError;
-  const days = parseRecords(attendanceDaySchema, dayData, "attendance") as {
-    id: string;
-    work_date: string;
-    status: StaffAttendanceDay["status"];
-  }[];
-
-  if (days.length === 0) {
-    return { days: [], completedDays: 0, exceptionDays: 0, workedMinutes: 0 };
-  }
-
-  const { data: eventData, error: eventError } = await supabase
-    .from("attendance_events")
-    .select("attendance_day_id, event_type, occurred_at")
-    .in(
-      "attendance_day_id",
-      days.map((day) => day.id),
-    )
-    .order("occurred_at");
-
-  if (eventError) throw eventError;
-
-  const events = parseRecords(
-    attendanceEventSchema,
-    eventData,
-    "attendance event",
+  const { data, error } = await supabase.rpc(
+    "admin_get_staff_attendance_summary",
+    { p_staff_id: staffId },
   );
-  const eventsByDay = new Map<string, StaffAttendanceDay["events"]>();
 
-  for (const event of events) {
-    const dayEvents = eventsByDay.get(event.attendance_day_id) ?? [];
-    dayEvents.push({
-      event_type: event.event_type,
-      occurred_at: event.occurred_at,
-    });
-    eventsByDay.set(event.attendance_day_id, dayEvents);
+  if (error) throw error;
+
+  const summary = z.array(attendanceSummarySchema).safeParse(data);
+  if (!summary.success) {
+    throw new Error("Supabase returned invalid staff attendance summary data.");
   }
 
-  const attendanceDays: StaffAttendanceDay[] = days.map((day) => ({
-    ...day,
-    events: eventsByDay.get(day.id) ?? [],
-  }));
+  const attendanceDays: StaffAttendanceDay[] = summary.data.map(
+    ({ attendance_day_id, ...day }) => ({
+      ...day,
+      id: attendance_day_id ?? day.work_date,
+    }),
+  );
   const workedMinutes = attendanceDays.reduce(
-    (sum, day) => sum + calculateWorkedMinutes(day.events),
+    (sum, day) => sum + day.worked_minutes,
     0,
   );
 
   return {
     days: attendanceDays,
-    completedDays: attendanceDays.filter((day) => day.status === "complete")
+    completedDays: attendanceDays.filter((day) => day.day_status === "complete")
       .length,
     exceptionDays: attendanceDays.filter(
-      (day) => day.status === "review_required",
+      (day) =>
+        ["Absent", "Needs review", "Incomplete", "Late", "Early departure"].includes(
+          day.attendance_status,
+        ),
     ).length,
     workedMinutes,
+    expectedMinutes: attendanceDays.reduce(
+      (sum, day) => sum + (day.expected_minutes ?? 0),
+      0,
+    ),
   };
-}
-
-function calculateWorkedMinutes(events: StaffAttendanceDay["events"]): number {
-  let segmentStartedAt: number | null = null;
-  let totalMilliseconds = 0;
-
-  for (const event of events) {
-    const occurredAt = new Date(event.occurred_at).getTime();
-
-    if (
-      (event.event_type === "check_in" || event.event_type === "break_end") &&
-      segmentStartedAt === null
-    ) {
-      segmentStartedAt = occurredAt;
-    } else if (
-      (event.event_type === "break_start" || event.event_type === "check_out") &&
-      segmentStartedAt !== null
-    ) {
-      totalMilliseconds += Math.max(0, occurredAt - segmentStartedAt);
-      segmentStartedAt = null;
-    }
-  }
-
-  return Math.floor(totalMilliseconds / 60_000);
 }

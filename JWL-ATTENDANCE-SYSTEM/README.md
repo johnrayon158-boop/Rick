@@ -45,10 +45,42 @@ Get both values from your project in the [Supabase Dashboard](https://supabase.c
   Settings > API Keys**, required by server-side staff invitations, account
   activation/deactivation, and password reset workflows. Keep it server-only
   and never use a `NEXT_PUBLIC_` prefix.
+- `ATTENDANCE_CODE_ENCRYPTION_KEY`: a unique 32-byte (64 hexadecimal
+  character) server-only key used to encrypt the active attendance code for
+  authorized HR/Admin display. Generate it with
+  `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
+  Store it in your deployment's secret manager and keep the same key across
+  restarts; losing it prevents decrypting active codes. Never expose it with a
+  `NEXT_PUBLIC_` prefix or commit its value.
 
 The Supabase URL, publishable key, and site origin are public configuration.
 Never put a secret or service-role key in a `NEXT_PUBLIC_` variable or expose
 one to client code.
+
+### Daily attendance access codes
+
+Apply the migrations, including
+`supabase/migrations/20261128161000_secure_daily_access_codes.sql`, to the
+Supabase project before using the attendance-code pages. HR/Admin opening
+**Daily access code** on a centre's scheduled workday creates that day's code
+if one does not exist. Codes expire at midnight in the centre's timezone;
+regeneration revokes the previous code. The database stores a SHA-256 hash for
+validation and an authenticated ciphertext in a non-exposed schema for
+authorized HR/Admin display.
+
+The QR code opens `/attendance` with the code prefilled, but that route still
+requires the staff member's own authenticated account. Set
+`NEXT_PUBLIC_SITE_URL` to the public app origin so QR scans on other devices
+open the correct deployment. Invalid code attempts are limited to five per
+15-minute window per authenticated profile.
+
+The attendance workflow migration,
+`supabase/migrations/20261128170000_attendance_state_machine.sql`, enforces
+start work → start break → return from break → repeat breaks as needed → end
+work. Successful submissions use a request identifier so a network retry
+returns the original event rather than creating another. Event timestamps are
+assigned by PostgreSQL, and official attendance events cannot be updated or
+deleted; corrections must use the attendance-correction workflow.
 
 ### Client and session usage
 
@@ -91,6 +123,15 @@ centre's timezone; weekly schedule `effective_to` dates are exclusive.
 Attendance events and audit records are append-only; corrections are stored
 as reviewed proposals. Daily access codes are returned once when issued and
 only their SHA-256 hashes are stored.
+
+Weekly staff schedules are configured in the HR/admin staff editor. Each
+scheduled weekday records local start/end times, overnight shifts, an unpaid
+break allowance, a grace period, centre, department, and effective dates.
+Attendance reports calculate arrival, lateness, actual breaks and work time,
+expected time, early departure, overtime, and status using the centre's IANA
+timezone. Schedule effective dates are defaulted and validated against the
+selected centre's local date. Schedule edits are captured by the existing
+immutable audit log.
 
 New Supabase Auth users receive a profile with the `STAFF` role. The supported
 application roles are `SUPER_ADMIN`, `HR_MANAGER`, `CENTRE_MANAGER`, and
@@ -205,9 +246,9 @@ their Supabase Auth account; activation reverses that ban. Set the server-only
 `SUPABASE_SERVICE_ROLE_KEY` and `NEXT_PUBLIC_SITE_URL` before using invitations,
 account activation, or password resets.
 
-The staff detail page summarizes attendance over the last 30 days, including
-completed days, exceptions, and recorded working time calculated from
-attendance events.
+The staff detail page summarizes the last 30 days of scheduled attendance,
+including absent days and daily arrival, lateness, actual break/work time,
+expected time, early departure, overtime, and attendance status.
 
 Run `npm run test:rls` to exercise the policies and attendance RPC against
 an in-memory PostgreSQL test database. The test applies the migrations twice,

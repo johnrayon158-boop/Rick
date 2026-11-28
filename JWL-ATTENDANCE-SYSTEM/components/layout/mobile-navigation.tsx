@@ -6,18 +6,36 @@ import { Button } from "@/components/ui/button";
 
 export function MobileNavigation({
   canManageStaff,
+  canManageDailyCodes,
+  canRecordAttendance,
   section,
 }: {
   canManageStaff: boolean;
-  section: "dashboard" | "staff";
+  canManageDailyCodes: boolean;
+  canRecordAttendance: boolean;
+  section: "dashboard" | "staff" | "daily-codes" | "attendance";
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const navigation = [
     { href: "/dashboard#overview", label: "Overview" },
     ...(canManageStaff ? [{ href: "/staff", label: "Staff management" }] : []),
+    ...(canManageDailyCodes
+      ? [{ href: "/daily-codes", label: "Daily access code" }]
+      : []),
+    ...(canRecordAttendance
+      ? [{ href: "/attendance", label: "My attendance" }]
+      : []),
     { href: "/dashboard#profile", label: "Staff profile" },
     { href: "/dashboard#permissions", label: "Permissions" },
   ];
+
+  function isActive(href: string, index: number) {
+    if (section === "dashboard") return index === 0;
+    if (section === "staff") return href === "/staff";
+    if (section === "daily-codes") return href === "/daily-codes";
+    if (section === "attendance") return href === "/attendance";
+    return false;
+  }
 
   return (
     <div className="relative lg:hidden">
@@ -54,27 +72,20 @@ export function MobileNavigation({
           className="absolute left-0 top-14 z-40 w-56 rounded-2xl border border-line bg-white p-2 shadow-xl shadow-jwl-dark-green/10"
           id="mobile-primary-navigation"
         >
-          {navigation.map((item, index) => (
-            <Link
-              aria-current={
-                (section === "staff" && item.href === "/staff") ||
-                (section === "dashboard" && index === 0)
-                  ? "page"
-                  : undefined
-              }
-              className={`block rounded-xl px-3 py-3 text-sm font-semibold ${
-                (section === "staff" && item.href === "/staff") ||
-                (section === "dashboard" && index === 0)
-                  ? "bg-jwl-green text-white"
-                  : "text-jwl-dark-green hover:bg-jwl-sky/35"
-              }`}
-              href={item.href}
-              key={item.href}
-              onClick={() => setIsOpen(false)}
-            >
-              {item.label}
-            </Link>
-          ))}
+          {navigation.map((item, index) => {
+            const active = isActive(item.href, index);
+            return (
+              <Link
+                aria-current={active ? "page" : undefined}
+                className={`block rounded-xl px-3 py-3 text-sm font-semibold ${active ? "bg-jwl-green text-white" : "text-jwl-dark-green hover:bg-jwl-sky/35"}`}
+                href={item.href}
+                key={item.href}
+                onClick={() => setIsOpen(false)}
+              >
+                {item.label}
+              </Link>
+            );
+          })}
         </nav>
       )}
     </div>

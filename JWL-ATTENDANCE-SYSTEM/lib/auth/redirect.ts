@@ -1,11 +1,11 @@
-export function getSafeRedirectPath(value: string | null, origin: string) {
+export function getSafeRedirectPath(value: string | null) {
   if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) {
     return "/dashboard";
   }
 
-  const destination = new URL(value, origin);
+  const destination = new URL(value, "https://jwl.invalid");
 
-  if (destination.origin !== origin) {
+  if (destination.origin !== "https://jwl.invalid") {
     return "/dashboard";
   }
 
