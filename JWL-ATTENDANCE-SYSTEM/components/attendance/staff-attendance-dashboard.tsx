@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { useActionState, useEffect, useState } from "react";
+import type { FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import {
@@ -21,6 +22,8 @@ interface StaffAttendanceDashboardProps {
   currentDate: string;
   initialNow: string;
   dayStatus: "in_progress" | "complete" | "review_required" | "excused" | null;
+  locationVerificationEnabled: boolean;
+  locationOutsideBehavior: "prevent" | "flag";
   availableEvents: AttendanceEventType[];
   todayEvents: OwnAttendanceEvent[];
   initialCode: string;
@@ -158,12 +161,16 @@ export function StaffAttendanceDashboard({
   currentDate,
   initialNow,
   dayStatus,
+  locationVerificationEnabled,
+  locationOutsideBehavior,
   availableEvents,
   todayEvents,
   initialCode,
   initialRequestId,
 }: StaffAttendanceDashboardProps) {
   const [now, setNow] = useState(() => Date.parse(initialNow));
+  const [isLocating, setIsLocating] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [state, formAction, isPending] = useActionState(
     recordAttendanceAction,
     { requestId: initialRequestId } satisfies AttendanceActionState,
@@ -176,6 +183,46 @@ export function StaffAttendanceDashboard({
   const totals = calculateDailySeconds(todayEvents, now);
   const isComplete = status === "Completed";
   const noAvailableActions = availableEvents.length === 0;
+  const isSubmitting = isPending || isLocating;
+
+  function handleAttendanceSubmit(event: FormEvent<HTMLFormElement>) {
+    if (!locationVerificationEnabled) return;
+
+    event.preventDefault();
+    if (isSubmitting) return;
+
+    const formData = new FormData(event.currentTarget);
+    setLocationError(null);
+    setIsLocating(true);
+
+    const submitWithoutLocation = () => {
+      setIsLocating(false);
+      if (locationOutsideBehavior === "flag") {
+        formAction(formData);
+      } else {
+        setLocationError(
+          "Location permission is required to record attendance. Allow location access and try again.",
+        );
+      }
+    };
+
+    if (!navigator.geolocation) {
+      submitWithoutLocation();
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        formData.set("latitude", String(position.coords.latitude));
+        formData.set("longitude", String(position.coords.longitude));
+        formData.set("accuracyMeters", String(position.coords.accuracy));
+        setIsLocating(false);
+        formAction(formData);
+      },
+      submitWithoutLocation,
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 10_000 },
+    );
+  }
 
   useEffect(() => {
     const serverTime = Date.parse(initialNow);
@@ -269,8 +316,22 @@ export function StaffAttendanceDashboard({
           Enter today&apos;s access code, then choose your next action.
         </p>
 
-        <form action={formAction} className="mt-4 space-y-3">
+        <form
+          action={formAction}
+          className="mt-4 space-y-3"
+          onSubmit={handleAttendanceSubmit}
+        >
           <input name="requestId" type="hidden" value={state.requestId} />
+          {locationVerificationEnabled && (
+            <p className="rounded-xl border border-jwl-gold/50 bg-jwl-gold/15 px-4 py-3 text-sm leading-5 text-jwl-dark-green">
+              Workplace location verification is enabled. Your device will ask
+              for location access when you submit. Your coordinates are checked
+              for this action and are not stored.
+              {locationOutsideBehavior === "flag"
+                ? " If location cannot be verified or is outside the workplace area, the event will be flagged for HR."
+                : " Attendance is recorded only when your location can be verified inside the workplace area."}
+            </p>
+          )}
           <label className="grid gap-2 text-sm font-semibold text-jwl-dark-green">
             Daily access code
             <input
@@ -293,7 +354,7 @@ export function StaffAttendanceDashboard({
               {availableEvents.map((eventType, index) => (
                 <Button
                   className={`w-full font-extrabold tracking-wide ${index === 0 ? "min-h-16 text-lg" : "min-h-12"}`}
-                  disabled={isPending || !staffIsActive}
+                  disabled={isSubmitting || !staffIsActive}
                   key={eventType}
                   name="eventType"
                   size={index === 0 ? "lg" : "md"}
@@ -301,7 +362,11 @@ export function StaffAttendanceDashboard({
                   value={eventType}
                   variant={index === 0 ? "primary" : "outline"}
                 >
-                  {isPending ? "RECORDING..." : getActionLabel(eventType)}
+                  {isLocating
+                    ? "CHECKING LOCATION..."
+                    : isPending
+                      ? "RECORDING..."
+                      : getActionLabel(eventType)}
                 </Button>
               ))}
             </div>
@@ -327,6 +392,14 @@ export function StaffAttendanceDashboard({
               className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
             >
               {state.error}
+            </p>
+          )}
+          {locationError && (
+            <p
+              aria-live="polite"
+              className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+            >
+              {locationError}
             </p>
           )}
           {state.success && (

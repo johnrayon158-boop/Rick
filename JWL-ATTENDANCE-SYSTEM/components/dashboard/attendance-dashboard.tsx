@@ -7,6 +7,7 @@ import type {
   AttendanceDashboardFilters,
   AttendanceDashboardStats,
 } from "@/types/attendance-dashboard";
+import { ATTENDANCE_EVENT_LABELS } from "@/types/attendance";
 
 const fieldClassName =
   "mt-2 block min-h-11 w-full rounded-xl border border-line bg-white px-3 text-sm text-foreground outline-none focus:border-jwl-green focus:ring-4 focus:ring-jwl-sky/50";
@@ -316,6 +317,7 @@ export function AttendanceDashboard({
                 <th className="px-4 py-3 font-bold">Return</th>
                 <th className="px-4 py-3 font-bold">Checkout</th>
                 <th className="px-4 py-3 font-bold">Worked hours</th>
+                <th className="px-4 py-3 font-bold">Location verification</th>
                 <th className="px-4 py-3 font-bold">Status</th>
               </tr>
             </thead>
@@ -360,6 +362,32 @@ export function AttendanceDashboard({
                     {row.arrival_at ? formatMinutes(row.worked_minutes) : "—"}
                   </td>
                   <td className="px-4 py-3">
+                    <div className="flex max-w-56 flex-wrap gap-1.5">
+                      {row.location_flags.length === 0 ? (
+                        <span className="text-muted">—</span>
+                      ) : (
+                        row.location_flags.map((flag) => (
+                          <StatusTag
+                            key={`${flag.event_type}-${flag.occurred_at}`}
+                            tone={
+                              flag.location_status === "outside"
+                                ? "danger"
+                                : "warning"
+                            }
+                          >
+                            {`${flag.location_status === "outside"
+                              ? "Outside area"
+                              : flag.location_status === "uncertain"
+                                ? "Uncertain location"
+                                : "Location unavailable"} · ${
+                              ATTENDANCE_EVENT_LABELS[flag.event_type]
+                            } ${formatTime(flag.occurred_at, row.time_zone)}`}
+                          </StatusTag>
+                        ))
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3">
                     <div className="flex max-w-48 flex-wrap gap-1.5">
                       <StatusTag
                         tone={
@@ -390,7 +418,7 @@ export function AttendanceDashboard({
                 <tr>
                   <td
                     className="px-4 py-10 text-center text-sm text-muted"
-                    colSpan={9}
+                    colSpan={10}
                   >
                     No staff attendance matched these filters.
                   </td>

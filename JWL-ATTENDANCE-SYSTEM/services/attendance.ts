@@ -23,6 +23,11 @@ const attendanceEventSchema = z.object({
   created_at: z.iso.datetime(),
 });
 
+const locationSettingsSchema = z.object({
+  enabled: z.boolean(),
+  outside_behavior: z.enum(["prevent", "flag"]),
+});
+
 export type OwnAttendanceEvent = z.infer<typeof attendanceEventSchema>;
 
 function getCentreLocalDate(timeZone: string): string {
@@ -63,6 +68,8 @@ export async function getOwnAttendanceHistory(): Promise<{
   timeZone: string;
   currentDate: string;
   dayStatus: z.infer<typeof attendanceDaySchema>["status"] | null;
+  locationVerificationEnabled: boolean;
+  locationOutsideBehavior: "prevent" | "flag";
   availableEvents: AttendanceEventType[];
   todayEvents: OwnAttendanceEvent[];
 }> {
@@ -78,6 +85,8 @@ export async function getOwnAttendanceHistory(): Promise<{
       timeZone,
       currentDate: getCentreLocalDate(timeZone),
       dayStatus: null,
+      locationVerificationEnabled: false,
+      locationOutsideBehavior: "prevent",
       availableEvents: [],
       todayEvents: [],
     };
@@ -123,6 +132,17 @@ export async function getOwnAttendanceHistory(): Promise<{
     todayEvents = parsedEvents.data;
   }
 
+  const { data: locationSettingsData, error: locationSettingsError } =
+    await supabase.rpc("get_attendance_location_settings");
+  if (locationSettingsError) throw locationSettingsError;
+  const locationSettings = z
+    .array(locationSettingsSchema)
+    .length(1)
+    .safeParse(locationSettingsData);
+  if (!locationSettings.success) {
+    throw new Error("Supabase returned invalid location verification settings.");
+  }
+
   const day = parsedDay?.success ? parsedDay.data : null;
   const lastTodayEvent = todayEvents.at(-1)?.event_type;
   const availableEvents =
@@ -140,6 +160,8 @@ export async function getOwnAttendanceHistory(): Promise<{
     timeZone,
     currentDate,
     dayStatus: day?.status ?? null,
+    locationVerificationEnabled: locationSettings.data[0].enabled,
+    locationOutsideBehavior: locationSettings.data[0].outside_behavior,
     availableEvents,
     todayEvents,
   };

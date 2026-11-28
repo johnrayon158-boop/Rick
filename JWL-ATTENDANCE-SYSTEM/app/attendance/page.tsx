@@ -23,6 +23,8 @@ export default async function AttendancePage({
       initialCode={initialCode.success ? initialCode.data : ""}
       initialNow={new Date().toISOString()}
       initialRequestId={randomUUID()}
+      locationOutsideBehavior={history.locationOutsideBehavior}
+      locationVerificationEnabled={history.locationVerificationEnabled}
       staffId={history.staffId}
       staffIsActive={history.staffIsActive}
       staffName={history.staffName}

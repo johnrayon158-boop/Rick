@@ -9,11 +9,19 @@ import {
   ATTENDANCE_DASHBOARD_STATES,
   type AttendanceDashboardData,
   type AttendanceDashboardFilters,
+  type AttendanceLocationFlag,
 } from "@/types/attendance-dashboard";
 
 const optionSchema = z.object({
   id: z.uuid(),
   name: z.string(),
+});
+
+const locationFlagSchema = z.object({
+  staff_id: z.uuid(),
+  location_status: z.enum(["outside", "uncertain", "unavailable"]),
+  event_type: z.enum(["check_in", "break_start", "break_end", "check_out"]),
+  occurred_at: z.iso.datetime({ offset: true }),
 });
 
 const dashboardSchema = z.object({
@@ -63,22 +71,33 @@ export async function getAttendanceDashboard(
       : APP_PERMISSIONS.VIEW_ALL_ATTENDANCE,
   );
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc(
-    "admin_get_attendance_dashboard",
-    {
+  const [dashboardResult, locationFlagsResult] = await Promise.all([
+    supabase.rpc("admin_get_attendance_dashboard", {
       p_work_date: filters.date,
       p_staff_search: filters.staff || null,
       p_centre_id: filters.centre || null,
       p_department_id: filters.department || null,
       p_status: filters.status,
-    },
-  );
+    }),
+    supabase.rpc("admin_get_attendance_location_flags", {
+      p_work_date: filters.date,
+      p_centre_id: filters.centre || null,
+    }),
+  ]);
 
-  if (error) throw error;
+  if (dashboardResult.error) throw dashboardResult.error;
+  if (locationFlagsResult.error) throw locationFlagsResult.error;
 
-  const dashboard = dashboardSchema.safeParse(data);
+  const dashboard = dashboardSchema.safeParse(dashboardResult.data);
   if (!dashboard.success) {
     throw new Error("Supabase returned invalid attendance dashboard data.");
+  }
+
+  const locationFlags = z
+    .array(locationFlagSchema)
+    .safeParse(locationFlagsResult.data);
+  if (!locationFlags.success) {
+    throw new Error("Supabase returned invalid attendance location flags.");
   }
 
   if (
@@ -89,5 +108,18 @@ export async function getAttendanceDashboard(
     throw new Error("Attendance dashboard returned an unauthorized centre.");
   }
 
-  return dashboard.data;
+  const flagsByStaff = new Map<string, AttendanceLocationFlag[]>();
+  for (const flag of locationFlags.data) {
+    const flags = flagsByStaff.get(flag.staff_id) ?? [];
+    flags.push(flag);
+    flagsByStaff.set(flag.staff_id, flags);
+  }
+
+  return {
+    ...dashboard.data,
+    rows: dashboard.data.rows.map((row) => ({
+      ...row,
+      location_flags: flagsByStaff.get(row.staff_id) ?? [],
+    })),
+  };
 }

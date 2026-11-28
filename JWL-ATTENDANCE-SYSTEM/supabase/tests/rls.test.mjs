@@ -35,6 +35,8 @@ const exposedTables = [
   "audit_logs",
   "system_settings",
   "notifications",
+  "workplace_locations",
+  "attendance_event_location_checks",
 ];
 const permissionError =
   /permission denied|row-level security|violates row-level security|42501/i;
@@ -198,6 +200,10 @@ async function setupDatabase() {
   await applyMigration("20261128195000_complete_audit_logging.sql");
   await applyMigration("20261128201000_background_automation.sql");
   await applyMigration("20261128201000_background_automation.sql");
+  await applyMigration("20261128210000_workplace_location_verification.sql");
+  await applyMigration("20261128210000_workplace_location_verification.sql");
+  await applyMigration("20261128213000_scope_attendance_correction_requests.sql");
+  await applyMigration("20261128213000_scope_attendance_correction_requests.sql");
 
   await database.query(
     `INSERT INTO auth.users (id, email) VALUES
@@ -598,6 +604,344 @@ test("local Supabase seed provisions the demo account idempotently", async () =>
   }
 });
 
+test("workplace location verification is optional, scoped, and privacy-minimizing", async () => {
+  async function executeAsRole(userId, action, expectFailure = false) {
+    await database.exec("SAVEPOINT location_role_action");
+    await database.query(
+      "SELECT set_config('request.jwt.claim.sub', $1, false)",
+      [userId],
+    );
+    await database.query(
+      "SELECT set_config('request.jwt.claim.role', $1, false)",
+      ["authenticated"],
+    );
+    await database.exec("SET ROLE authenticated");
+    let result;
+    try {
+      result = await action();
+    } catch (error) {
+      await database.exec("ROLLBACK TO SAVEPOINT location_role_action");
+      await database.exec("RELEASE SAVEPOINT location_role_action");
+      if (expectFailure) return error;
+      throw error;
+    }
+    await database.exec("RESET ROLE");
+    await database.exec("RELEASE SAVEPOINT location_role_action");
+    if (expectFailure) assert.fail("Expected the location action to be rejected.");
+    return result;
+  }
+
+  async function rowsAsRole(userId, sql, values = []) {
+    const result = await executeAsRole(userId, () =>
+      database.query(sql, values),
+    );
+    return result.rows;
+  }
+
+  await database.exec("BEGIN");
+  try {
+    const disabledSettings = await rowsAsRole(
+      ids.staffA,
+      "SELECT * FROM public.get_attendance_location_settings()",
+    );
+    assert.deepEqual(disabledSettings, [
+      { enabled: false, outside_behavior: "prevent" },
+    ]);
+
+    const unauthorizedSettingsError = await executeAsRole(
+      ids.staffA,
+      () =>
+        database.query(
+          `SELECT public.admin_save_location_verification(
+            true, 'prevent', '[]'::jsonb
+          )`,
+        ),
+      true,
+    );
+    assert.match(
+      unauthorizedSettingsError.message,
+      /Only Super Admin|permission denied|row-level security|42501/i,
+    );
+
+    const locations = [
+      {
+        centre_id: ids.centreA,
+        latitude: 0,
+        longitude: 0,
+        radius_meters: 150,
+      },
+      {
+        centre_id: ids.centreB,
+        latitude: 0,
+        longitude: 0,
+        radius_meters: 150,
+      },
+    ];
+    await executeAsRole(ids.admin, () =>
+      database.query(
+        `SELECT public.admin_save_location_verification(
+          true, 'prevent', $1::jsonb
+        )`,
+        [JSON.stringify(locations)],
+      ),
+    );
+
+    const hiddenLocations = await rowsAsRole(
+      ids.staffA,
+      "SELECT centre_id FROM public.workplace_locations",
+    );
+    assert.deepEqual(hiddenLocations, []);
+    const configuredLocations = await rowsAsRole(
+      ids.admin,
+      "SELECT centre_id FROM public.workplace_locations ORDER BY centre_id",
+    );
+    assert.equal(configuredLocations.length, 2);
+
+    const insideRequestId = "91000000-0000-4000-8000-000000000001";
+    const inside = await executeAsRole(ids.staffA, () =>
+      database.query(
+        `SELECT * FROM public.record_attendance_event_with_location(
+          $1, 'check_in', $2, 0, 0, 5
+        )`,
+        ["test-access-123", insideRequestId],
+      ),
+    );
+    assert.equal(inside.rows[0].location_status, "inside");
+
+    const retriedInside = await executeAsRole(ids.staffA, () =>
+      database.query(
+        `SELECT * FROM public.record_attendance_event_with_location(
+          $1, 'check_in', $2, 1, 1, 5
+        )`,
+        ["test-access-123", insideRequestId],
+      ),
+    );
+    assert.deepEqual(retriedInside.rows, inside.rows);
+
+    const rejectedAttempts = [
+      {
+        requestId: "91000000-0000-4000-8000-000000000002",
+        latitude: 1,
+        longitude: 1,
+        accuracy: 10,
+        message: /could not be verified within the authorised workplace area/,
+      },
+      {
+        requestId: "91000000-0000-4000-8000-000000000003",
+        latitude: 0,
+        longitude: 0.0015,
+        accuracy: 30,
+        message: /could not be verified within the authorised workplace area/,
+      },
+      {
+        requestId: "91000000-0000-4000-8000-000000000004",
+        latitude: null,
+        longitude: null,
+        accuracy: null,
+        message: /could not be verified within the authorised workplace area/,
+      },
+    ];
+    for (const attempt of rejectedAttempts) {
+      const locationError = await executeAsRole(
+        ids.staffB,
+        () =>
+          database.query(
+            `SELECT * FROM public.record_attendance_event_with_location(
+              $1, 'check_in', $2, $3, $4, $5
+            )`,
+            [
+              "other-access-123",
+              attempt.requestId,
+              attempt.latitude,
+              attempt.longitude,
+              attempt.accuracy,
+            ],
+          ),
+        true,
+      );
+      assert.match(locationError.message, attempt.message);
+    }
+    const rejectedEventCount = await database.query(
+      `SELECT count(*)::integer AS count
+       FROM public.attendance_events
+       WHERE request_id = ANY($1::uuid[])`,
+      [rejectedAttempts.map((attempt) => attempt.requestId)],
+    );
+    assert.equal(rejectedEventCount.rows[0].count, 0);
+
+    await executeAsRole(ids.admin, () =>
+      database.query(
+        `SELECT public.admin_save_location_verification(
+          true, 'flag', $1::jsonb
+        )`,
+        [JSON.stringify(locations)],
+      ),
+    );
+    const flaggedRequestId = "91000000-0000-4000-8000-000000000005";
+    const flagged = await executeAsRole(ids.staffB, () =>
+      database.query(
+        `SELECT * FROM public.record_attendance_event_with_location(
+          $1, 'check_in', $2, 1, 1, 5
+        )`,
+        ["other-access-123", flaggedRequestId],
+      ),
+    );
+    assert.equal(flagged.rows[0].location_status, "outside");
+
+    const hrFlags = await executeAsRole(ids.hr, () =>
+      database.query(
+        `SELECT public.admin_get_attendance_location_flags(
+          current_date, NULL
+        ) AS flags`,
+      ),
+    );
+    assert.equal(hrFlags.rows[0].flags.length, 1);
+    assert.equal(hrFlags.rows[0].flags[0].staff_id, ids.staffRecordB);
+    assert.equal(hrFlags.rows[0].flags[0].location_status, "outside");
+    const managerFlags = await executeAsRole(ids.manager, () =>
+      database.query(
+        `SELECT public.admin_get_attendance_location_flags(
+          current_date, NULL
+        ) AS flags`,
+      ),
+    );
+    assert.deepEqual(managerFlags.rows[0].flags, []);
+    const unauthorizedCentreFlags = await executeAsRole(
+      ids.manager,
+      () =>
+        database.query(
+          `SELECT public.admin_get_attendance_location_flags(
+            current_date, $1
+          )`,
+          [ids.centreB],
+        ),
+      true,
+    );
+    assert.match(
+      unauthorizedCentreFlags.message,
+      /not authorized to view this centre/i,
+    );
+
+    const ownChecks = await rowsAsRole(
+      ids.staffA,
+      "SELECT location_status FROM public.attendance_event_location_checks WHERE attendance_event_id = $1",
+      [inside.rows[0].event_id],
+    );
+    assert.deepEqual(ownChecks, [{ location_status: "inside" }]);
+    const otherStaffChecks = await rowsAsRole(
+      ids.staffB,
+      "SELECT location_status FROM public.attendance_event_location_checks WHERE attendance_event_id = $1",
+      [inside.rows[0].event_id],
+    );
+    assert.deepEqual(otherStaffChecks, []);
+
+    const storedColumns = await database.query(
+      `SELECT column_name
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name = 'attendance_event_location_checks'`,
+    );
+    assert.deepEqual(
+      storedColumns.rows.map((row) => row.column_name).sort(),
+      ["attendance_event_id", "checked_at", "id", "location_status", "radius_meters"],
+    );
+  } finally {
+    await database.exec("ROLLBACK");
+  }
+});
+
+test("STAFF session completes the end-to-end access-code attendance workflow", async () => {
+  await database.exec("BEGIN");
+  try {
+    await database.query(
+      `UPDATE public.daily_access_codes
+       SET expires_at = now() - interval '1 minute'
+       WHERE centre_id = $1 AND valid_on = current_date AND revoked_at IS NULL`,
+      [ids.centreA],
+    );
+
+    const expiredCode = await asRole(
+      ids.staffA,
+      "authenticated",
+      () =>
+        database.query(
+          "SELECT public.record_attendance_event($1, 'check_in', $2) AS id",
+          ["test-access-123", "92000000-0000-4000-8000-000000000001"],
+        ),
+    );
+    assert.equal(expiredCode.rows[0].id, null);
+
+    await database.query(
+      `UPDATE public.daily_access_codes
+       SET expires_at = now() + interval '1 hour'
+       WHERE centre_id = $1 AND valid_on = current_date AND revoked_at IS NULL`,
+      [ids.centreA],
+    );
+
+    await asRole(ids.staffA, "authenticated", async () => {
+      const session = await database.query("SELECT auth.uid() AS user_id");
+      assert.equal(session.rows[0].user_id, ids.staffA);
+
+      const invalidCode = await database.query(
+        "SELECT public.record_attendance_event($1, 'check_in', $2) AS id",
+        ["invalid-code-123", "92000000-0000-4000-8000-000000000002"],
+      );
+      assert.equal(invalidCode.rows[0].id, null);
+
+      const transitions = [
+        ["check_in", "92000000-0000-4000-8000-000000000003"],
+        ["break_start", "92000000-0000-4000-8000-000000000004"],
+        ["break_end", "92000000-0000-4000-8000-000000000005"],
+        ["break_start", "92000000-0000-4000-8000-000000000006"],
+        ["break_end", "92000000-0000-4000-8000-000000000007"],
+        ["check_out", "92000000-0000-4000-8000-000000000008"],
+      ];
+      const eventIds = [];
+      for (const [eventType, requestId] of transitions) {
+        const event = await database.query(
+          "SELECT public.record_attendance_event($1, $2, $3) AS id",
+          ["test-access-123", eventType, requestId],
+        );
+        assert.ok(event.rows[0].id, `Failed to record ${eventType}`);
+        eventIds.push(event.rows[0].id);
+      }
+
+      const retry = await database.query(
+        "SELECT public.record_attendance_event($1, 'check_in', $2) AS id",
+        ["test-access-123", transitions[0][1]],
+      );
+      assert.equal(retry.rows[0].id, eventIds[0]);
+
+      const timeline = await database.query(
+        `SELECT event_type
+         FROM public.attendance_events
+         WHERE attendance_day_id = $1
+         ORDER BY occurred_at, created_at, id`,
+        [ids.attendanceDayA],
+      );
+      assert.deepEqual(
+        timeline.rows.map((event) => event.event_type),
+        transitions.map(([eventType]) => eventType),
+      );
+      const completedDay = await database.query(
+        "SELECT status FROM public.attendance_days WHERE id = $1",
+        [ids.attendanceDayA],
+      );
+      assert.equal(completedDay.rows[0].status, "complete");
+    });
+
+    const hiddenOtherStaffEvents = await rowsAs(
+      ids.staffB,
+      "authenticated",
+      "SELECT id FROM public.attendance_events WHERE attendance_day_id = $1",
+      [ids.attendanceDayA],
+    );
+    assert.deepEqual(hiddenOtherStaffEvents, []);
+  } finally {
+    await database.exec("ROLLBACK");
+  }
+});
+
 test("Supabase RLS policies enforce role and row scopes", async (t) => {
   await t.test("RLS is enabled on every exposed application table", async () => {
     const result = await database.query(
@@ -759,6 +1103,39 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
                  'This request must not be allowed for another staff member.')`,
         [ids.attendanceDayB, ids.staffRecordB],
       ),
+    );
+    await assert.rejects(
+      asRole(ids.staffA, "authenticated", () =>
+        database.query(
+          `INSERT INTO public.attendance_corrections
+             (attendance_day_id, requested_by_staff_id, action,
+              proposed_event_type, proposed_occurred_at, reason,
+              supporting_explanation)
+           VALUES ($1, $2, 'insert', 'break_start', now(), 'Foreign attendance day',
+                   'A staff member cannot reference another employee attendance day.')`,
+          [ids.attendanceDayB, ids.staffRecordA],
+        ),
+      ),
+      /row-level security|violates (?:check|foreign key) constraint/i,
+    );
+    await assert.rejects(
+      asRole(ids.staffA, "authenticated", () =>
+        database.query(
+          `INSERT INTO public.attendance_corrections
+             (attendance_day_id, attendance_event_id, requested_by_staff_id,
+              action, proposed_event_type, proposed_occurred_at, reason,
+              supporting_explanation)
+           VALUES (
+             $1,
+             (SELECT id FROM public.attendance_events
+              WHERE attendance_day_id = $2 LIMIT 1),
+             $3, 'update', 'check_in', now(), 'Foreign attendance event',
+             'A staff member cannot reference another employee attendance event.'
+           )`,
+          [ids.attendanceDayA, ids.attendanceDayB, ids.staffRecordA],
+        ),
+      ),
+      /row-level security|violates (?:check|foreign key) constraint/i,
     );
 
     const requestId = "90000000-0000-4000-8000-000000000001";
@@ -1344,7 +1721,7 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
       "authenticated",
       () =>
         database.query(
-          "UPDATE public.system_settings SET setting_value = '{\"enabled\":false}'::jsonb",
+          "UPDATE public.system_settings SET setting_value = '{\"enabled\":false}'::jsonb WHERE setting_key = 'attendance.test'",
         ),
     );
     assert.equal(settingsUpdate.rowCount, 1);
@@ -1644,6 +2021,73 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
           early_departure_minutes: 0,
           overtime_minutes: 30,
           attendance_status: "Late",
+        },
+      ]);
+
+      const earlyDepartureDayId = "60000000-0000-4000-8000-000000000002";
+      const earlyDepartureSchedule = await database.query(
+        `INSERT INTO public.work_schedules
+           (staff_id, centre_id, department_id, day_of_week, start_time, end_time,
+            unpaid_break_minutes, grace_period_minutes, effective_from)
+         VALUES (
+           $1, $2, $3, extract(dow FROM current_date - 10)::smallint,
+           '09:00', '17:00', 30, 5, current_date - 10
+         )
+         RETURNING id`,
+        [ids.staffRecordB, ids.centreB, ids.department],
+      );
+      await database.query(
+        `INSERT INTO public.attendance_days
+           (id, staff_id, centre_id, work_date, schedule_id, status)
+           VALUES ($1, $2, $3, current_date - 10, $4, 'complete')`,
+        [
+          earlyDepartureDayId,
+          ids.staffRecordB,
+          ids.centreB,
+          earlyDepartureSchedule.rows[0].id,
+        ],
+      );
+      await database.query(
+        `INSERT INTO public.attendance_events
+           (attendance_day_id, staff_id, centre_id, event_type, occurred_at,
+            source, recorded_by_profile_id)
+         VALUES
+           ($1, $2, $3, 'check_in',
+            ((current_date - 10)::timestamp + time '09:00') AT TIME ZONE 'Asia/Kabul',
+            'correction', $4),
+           ($1, $2, $3, 'break_start',
+            ((current_date - 10)::timestamp + time '12:00') AT TIME ZONE 'Asia/Kabul',
+            'correction', $4),
+           ($1, $2, $3, 'break_end',
+            ((current_date - 10)::timestamp + time '12:30') AT TIME ZONE 'Asia/Kabul',
+            'correction', $4),
+           ($1, $2, $3, 'check_out',
+            ((current_date - 10)::timestamp + time '16:00') AT TIME ZONE 'Asia/Kabul',
+            'correction', $4)`,
+        [earlyDepartureDayId, ids.staffRecordB, ids.centreB, ids.hr],
+      );
+      const earlyDepartureMetrics = await asRole(
+        ids.hr,
+        "authenticated",
+        () =>
+          database.query(
+            `SELECT late_minutes, break_minutes, worked_minutes,
+                    expected_minutes, early_departure_minutes, overtime_minutes,
+                    attendance_status
+             FROM public.admin_get_staff_attendance_summary($1)
+             WHERE work_date = current_date - 10`,
+            [ids.staffRecordB],
+          ),
+      );
+      assert.deepEqual(earlyDepartureMetrics.rows, [
+        {
+          late_minutes: 0,
+          break_minutes: 30,
+          worked_minutes: 390,
+          expected_minutes: 450,
+          early_departure_minutes: 60,
+          overtime_minutes: 0,
+          attendance_status: "Early departure",
         },
       ]);
 
@@ -2177,7 +2621,7 @@ test("Supabase RLS policies enforce role and row scopes", async (t) => {
         ),
       );
     const exceptionsFirstRun = await processExceptions();
-    assert.equal(exceptionsFirstRun.rows[0].inserted, 2);
+    assert.equal(exceptionsFirstRun.rows[0].inserted, 3);
     const exceptionsRetry = await processExceptions();
     assert.equal(exceptionsRetry.rows[0].inserted, 0);
 

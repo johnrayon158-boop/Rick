@@ -16,6 +16,18 @@ const attendanceInputSchema = z.object({
   accessCode: z.string().trim().min(8).max(64),
   eventType: z.enum(ATTENDANCE_EVENT_TYPES),
   requestId: z.uuid(),
+  latitude: z.preprocess(
+    (value) => (value === null || value === "" ? null : Number(value)),
+    z.number().finite().min(-90).max(90).nullable(),
+  ),
+  longitude: z.preprocess(
+    (value) => (value === null || value === "" ? null : Number(value)),
+    z.number().finite().min(-180).max(180).nullable(),
+  ),
+  accuracyMeters: z.preprocess(
+    (value) => (value === null || value === "" ? null : Number(value)),
+    z.number().finite().min(0).max(10_000).nullable(),
+  ),
 });
 
 const transitionMessages: Record<string, string> = {
@@ -44,6 +56,9 @@ export async function recordAttendanceAction(
     accessCode: formData.get("accessCode"),
     eventType: formData.get("eventType"),
     requestId: formData.get("requestId"),
+    latitude: formData.get("latitude"),
+    longitude: formData.get("longitude"),
+    accuracyMeters: formData.get("accuracyMeters"),
   });
 
   if (!input.success) {
@@ -54,12 +69,26 @@ export async function recordAttendanceAction(
   }
 
   const supabase = await createClient();
-  const { data, error } = await supabase.rpc("record_attendance_event", {
+  const { data, error } = await supabase.rpc(
+    "record_attendance_event_with_location",
+    {
     p_access_code: input.data.accessCode,
     p_event_type: input.data.eventType,
     p_request_id: input.data.requestId,
-  });
+      p_latitude: input.data.latitude,
+      p_longitude: input.data.longitude,
+      p_accuracy_meters: input.data.accuracyMeters,
+    },
+  );
 
+  if (error?.code === "P0001") {
+    return {
+      error: error.message.startsWith("Location verification:")
+        ? error.message.replace("Location verification: ", "")
+        : "Location verification could not be completed.",
+      requestId: previousState.requestId,
+    };
+  }
   if (error?.code === "23514") {
     return {
       error:
@@ -83,7 +112,21 @@ export async function recordAttendanceAction(
   }
   if (error) throw error;
 
-  if (!data) {
+  const result = z
+    .array(
+      z.object({
+        event_id: z.uuid().nullable(),
+        location_status: z
+          .enum(["inside", "outside", "uncertain", "unavailable"])
+          .nullable(),
+      }),
+    )
+    .safeParse(data);
+  if (!result.success) {
+    throw new Error("Supabase returned invalid attendance event data.");
+  }
+
+  if (!result.data[0]?.event_id) {
     return {
       error:
         "The code is invalid, expired, or temporarily rate-limited. Check with your manager if you need help.",
@@ -93,7 +136,11 @@ export async function recordAttendanceAction(
 
   revalidatePath("/attendance");
   return {
-    success: "Attendance recorded successfully.",
+    success:
+      result.data[0].location_status &&
+      result.data[0].location_status !== "inside"
+        ? "Attendance recorded. Location verification flagged this event for HR review."
+        : "Attendance recorded successfully.",
     requestId: randomUUID(),
   };
 }

@@ -28,6 +28,11 @@ JWL logo is stored at `public/jwl-logo.jpeg` and rendered by `JwlLogo`.
 
 - `npm run typecheck`
 - `npm run lint`
+- `npm test`
+- `npm run build`
+
+See [DEPLOYMENT.md](./DEPLOYMENT.md) for the production Vercel/Supabase
+deployment, migration, secrets, scheduled jobs, and backup runbook.
 
 ## Supabase
 
@@ -81,6 +86,24 @@ work. Successful submissions use a request identifier so a network retry
 returns the original event rather than creating another. Event timestamps are
 assigned by PostgreSQL, and official attendance events cannot be updated or
 deleted; corrections must use the attendance-correction workflow.
+
+### Optional workplace location verification
+
+Apply `supabase/migrations/20261128210000_workplace_location_verification.sql`
+to enable the optional geofence feature. It is disabled by default. A
+`SUPER_ADMIN` can configure it in **Admin settings**, with one workplace
+coordinate and a 25–5,000 metre radius for every active centre. When enabled,
+staff are informed before submitting attendance and their device is asked for a
+location fix. The setting can either block events that cannot be verified
+inside the radius or accept and flag them for HR review.
+
+Coordinates received from the browser are used only for the server-side
+distance check and are not persisted. The database retains the event's
+verification result, configured radius snapshot, and check time. HR, Centre
+Managers, and Super Admins can view flagged events within their authorized
+scope on the attendance dashboard. Browser GPS is device-reported and is not
+tamper-proof; this feature is a workplace check, not cryptographic proof of
+physical presence.
 
 ### Scheduled attendance automation
 
@@ -321,9 +344,16 @@ The staff detail page summarizes the last 30 days of scheduled attendance,
 including absent days and daily arrival, lateness, actual break/work time,
 expected time, early departure, overtime, and attendance status.
 
-Run `npm run test:rls` to exercise the policies and attendance RPC against
-an in-memory PostgreSQL test database. The test applies the migrations twice,
-simulates Supabase `auth.uid()` claims, and checks both allowed and denied
-operations for each role. PGlite does not include `btree_gist`, so the test
-fixture omits only the schedule-overlap exclusion constraint; production
-migrations retain it.
+Run `npm test` for the unit and database/RLS suites, or run `npm run test:unit`
+and `npm run test:rls` separately. The Vitest suite checks validation,
+authorization, Server Actions, login, report-export Route Handler access, and
+the staff attendance flow in jsdom. The RLS suite applies the migrations twice
+to an in-memory PostgreSQL-compatible PGlite database, simulates Supabase
+`auth.uid()` claims, and exercises role scopes, codes, attendance transitions
+and metrics (including early departure), corrections, audit logs, reports, and
+geofencing.
+
+These are local unit, component, RPC, and RLS tests; they do not start a hosted
+Supabase project or run a real-browser end-to-end session. PGlite does not
+include `btree_gist`, so the test fixture omits only the schedule-overlap
+exclusion constraint; production migrations retain it.

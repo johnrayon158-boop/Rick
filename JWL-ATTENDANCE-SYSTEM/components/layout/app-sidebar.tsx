@@ -12,7 +12,8 @@ interface AppSidebarProps {
     | "attendance"
     | "reports"
     | "corrections"
-    | "audit-logs";
+    | "audit-logs"
+    | "settings";
 }
 
 export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
@@ -31,6 +32,10 @@ export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
   const canViewAuditLogs = hasPermission(
     role,
     APP_PERMISSIONS.VIEW_AUDIT_LOGS,
+  );
+  const canManageSettings = hasPermission(
+    role,
+    APP_PERMISSIONS.MANAGE_SETTINGS,
   );
   const canViewReports =
     hasPermission(role, APP_PERMISSIONS.GENERATE_REPORTS) ||
@@ -56,6 +61,9 @@ export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
     ...(canViewAuditLogs
       ? [{ href: "/audit-logs", label: "Audit logs", initial: "L" }]
       : []),
+    ...(canManageSettings
+      ? [{ href: "/settings", label: "Admin settings", initial: "A" }]
+      : []),
     { href: "/dashboard#profile", label: "Staff profile", initial: "P" },
     { href: "/dashboard#permissions", label: "Permissions", initial: "A" },
   ];
@@ -68,6 +76,7 @@ export function AppSidebar({ role, section = "dashboard" }: AppSidebarProps) {
     if (section === "reports") return href === "/reports";
     if (section === "corrections") return href === "/corrections";
     if (section === "audit-logs") return href === "/audit-logs";
+    if (section === "settings") return href === "/settings";
     return false;
   }
 

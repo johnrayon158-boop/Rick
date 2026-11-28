@@ -11,6 +11,7 @@ export function MobileNavigation({
   canViewReports,
   canAccessCorrections,
   canViewAuditLogs,
+  canManageSettings,
   section,
 }: {
   canManageStaff: boolean;
@@ -19,6 +20,7 @@ export function MobileNavigation({
   canViewReports: boolean;
   canAccessCorrections: boolean;
   canViewAuditLogs: boolean;
+  canManageSettings: boolean;
   section:
     | "dashboard"
     | "staff"
@@ -26,7 +28,8 @@ export function MobileNavigation({
     | "attendance"
     | "reports"
     | "corrections"
-    | "audit-logs";
+    | "audit-logs"
+    | "settings";
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const navigation = [
@@ -47,6 +50,9 @@ export function MobileNavigation({
     ...(canViewAuditLogs
       ? [{ href: "/audit-logs", label: "Audit logs" }]
       : []),
+    ...(canManageSettings
+      ? [{ href: "/settings", label: "Admin settings" }]
+      : []),
     { href: "/dashboard#profile", label: "Staff profile" },
     { href: "/dashboard#permissions", label: "Permissions" },
   ];
@@ -59,6 +65,7 @@ export function MobileNavigation({
     if (section === "reports") return href === "/reports";
     if (section === "corrections") return href === "/corrections";
     if (section === "audit-logs") return href === "/audit-logs";
+    if (section === "settings") return href === "/settings";
     return false;
   }
 

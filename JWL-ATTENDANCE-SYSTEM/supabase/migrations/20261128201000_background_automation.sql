@@ -15,6 +15,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS notifications_dedupe_key_unique
   ON public.notifications (dedupe_key)
   WHERE dedupe_key IS NOT NULL;
 
+CREATE UNIQUE INDEX IF NOT EXISTS staff_id_centre_reference_unique
+  ON public.staff (id, centre_id);
+
 CREATE TABLE IF NOT EXISTS public.attendance_exceptions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   staff_id uuid NOT NULL,

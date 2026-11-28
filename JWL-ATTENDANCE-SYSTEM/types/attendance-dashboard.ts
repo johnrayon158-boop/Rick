@@ -60,6 +60,14 @@ export interface AttendanceDashboardRow {
   attendance_state: AttendanceDashboardState;
   is_late: boolean;
   missing_checkout: boolean;
+  location_flags: AttendanceLocationFlag[];
+}
+
+export interface AttendanceLocationFlag {
+  staff_id: string;
+  location_status: "outside" | "uncertain" | "unavailable";
+  event_type: "check_in" | "break_start" | "break_end" | "check_out";
+  occurred_at: string;
 }
 
 export interface AttendanceDashboardOption {

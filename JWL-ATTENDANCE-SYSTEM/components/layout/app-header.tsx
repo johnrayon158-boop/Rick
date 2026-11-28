@@ -15,7 +15,8 @@ interface AppHeaderProps {
     | "attendance"
     | "reports"
     | "corrections"
-    | "audit-logs";
+    | "audit-logs"
+    | "settings";
 }
 
 export function AppHeader({
@@ -43,6 +44,10 @@ export function AppHeader({
     role,
     APP_PERMISSIONS.VIEW_AUDIT_LOGS,
   );
+  const canManageSettings = hasPermission(
+    role,
+    APP_PERMISSIONS.MANAGE_SETTINGS,
+  );
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-white/95 px-4 py-3 backdrop-blur sm:px-6 lg:px-8">
@@ -55,6 +60,7 @@ export function AppHeader({
             canViewReports={canViewReports}
             canAccessCorrections={canAccessCorrections}
             canViewAuditLogs={canViewAuditLogs}
+            canManageSettings={canManageSettings}
             section={section}
           />
           <JwlLogo compact href="/dashboard" />
