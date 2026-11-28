@@ -88,7 +88,7 @@ export async function getCurrentUserContext(): Promise<CurrentUserContext | null
   }
 
   if (!profileData) {
-    return null;
+    redirect("/login?error=profile_missing");
   }
 
   const profile = parseRecord(profileSchema, profileData, "profile");

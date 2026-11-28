@@ -5,14 +5,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { FieldError, TextInput } from "@/components/ui/input";
 import { createClient } from "@/lib/supabase/client";
 import {
   resetPasswordSchema,
   type ResetPasswordFormValues,
 } from "@/validators/auth";
-
-const fieldClassName =
-  "mt-2 block w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none transition focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100";
 
 type RecoveryStatus = "checking" | "ready" | "unavailable";
 
@@ -72,17 +72,17 @@ export function ResetPasswordForm() {
   };
 
   if (recoveryStatus === "checking") {
-    return <p className="text-sm text-slate-600" role="status">Verifying reset link...</p>;
+    return <p className="text-sm text-muted" role="status">Verifying reset link...</p>;
   }
 
   if (recoveryStatus === "unavailable") {
     return (
       <div className="space-y-4">
-        <p className="rounded-lg bg-amber-50 px-3 py-3 text-sm leading-6 text-amber-900" role="alert">
+        <Alert tone="warning">
           This password reset link is invalid, expired, or already used.
-        </p>
+        </Alert>
         <Link
-          className="inline-flex text-sm font-semibold text-indigo-700 hover:text-indigo-900"
+          className="inline-flex text-sm font-semibold text-jwl-green hover:text-jwl-dark-green"
           href="/forgot-password"
         >
           Request a new link
@@ -94,11 +94,11 @@ export function ResetPasswordForm() {
   if (updated) {
     return (
       <div className="space-y-4">
-        <p className="rounded-lg bg-emerald-50 px-3 py-3 text-sm leading-6 text-emerald-900" role="status">
+        <Alert tone="success">
           Your password has been updated.
-        </p>
+        </Alert>
         <Link
-          className="inline-flex text-sm font-semibold text-indigo-700 hover:text-indigo-900"
+          className="inline-flex text-sm font-semibold text-jwl-green hover:text-jwl-dark-green"
           href="/dashboard"
         >
           Continue to attendance
@@ -115,54 +115,48 @@ export function ResetPasswordForm() {
       noValidate
     >
       <div>
-        <label className="text-sm font-medium" htmlFor="password">
+        <label className="text-sm font-semibold text-jwl-dark-green" htmlFor="password">
           New password
         </label>
-        <input
+        <TextInput
           autoComplete="new-password"
-          className={fieldClassName}
           id="password"
           type="password"
           {...register("password")}
           aria-invalid={Boolean(errors.password)}
         />
-        {errors.password && (
-          <p className="mt-1 text-sm text-red-700">{errors.password.message}</p>
-        )}
+        {errors.password && <FieldError>{errors.password.message}</FieldError>}
       </div>
 
       <div>
-        <label className="text-sm font-medium" htmlFor="confirmPassword">
+        <label className="text-sm font-semibold text-jwl-dark-green" htmlFor="confirmPassword">
           Confirm new password
         </label>
-        <input
+        <TextInput
           autoComplete="new-password"
-          className={fieldClassName}
           id="confirmPassword"
           type="password"
           {...register("confirmPassword")}
           aria-invalid={Boolean(errors.confirmPassword)}
         />
         {errors.confirmPassword && (
-          <p className="mt-1 text-sm text-red-700">
-            {errors.confirmPassword.message}
-          </p>
+          <FieldError>{errors.confirmPassword.message}</FieldError>
         )}
       </div>
 
       {formError && (
-        <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+        <Alert tone="error">
           {formError}
-        </p>
+        </Alert>
       )}
 
-      <button
-        className="w-full rounded-lg bg-indigo-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-60"
+      <Button
+        className="w-full"
         disabled={isSubmitting}
         type="submit"
       >
         {isSubmitting ? "Updating..." : "Update password"}
-      </button>
+      </Button>
     </form>
   );
 }

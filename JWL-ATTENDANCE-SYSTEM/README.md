@@ -10,6 +10,20 @@ The application uses Next.js App Router, TypeScript, Tailwind CSS, and Supabase.
 
 The application is available at [http://localhost:3000](http://localhost:3000).
 
+## Visual identity
+
+The JWL palette is defined as CSS variables in `app/globals.css` and exposed
+through Tailwind theme colors:
+
+- Primary green: `#3C7828`
+- Light sky blue: `#B4DCF0`
+- Warm gold: `#DCAA64`
+- Dark green: `#28551D`
+
+Reusable brand and interface components live in `components/brand/`,
+`components/layout/`, `components/dashboard/`, and `components/ui/`. The supplied
+JWL logo is stored at `public/jwl-logo.jpeg` and rendered by `JwlLogo`.
+
 ## Checks
 
 - `npm run typecheck`
@@ -25,9 +39,16 @@ Get both values from your project in the [Supabase Dashboard](https://supabase.c
   Settings > API**.
 - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: the publishable key shown in **Project
   Settings > API Keys** (or **Connect**).
+- `NEXT_PUBLIC_SITE_URL`: this deployment's public origin, used for Auth email
+  redirects (for example `http://localhost:3000`).
+- `SUPABASE_SERVICE_ROLE_KEY`: the secret/service-role key from **Project
+  Settings > API Keys**, required by server-side staff invitations, account
+  activation/deactivation, and password reset workflows. Keep it server-only
+  and never use a `NEXT_PUBLIC_` prefix.
 
-These are intended for browser use. Never put a secret or service-role key in a
-`NEXT_PUBLIC_` variable or expose one to client code.
+The Supabase URL, publishable key, and site origin are public configuration.
+Never put a secret or service-role key in a `NEXT_PUBLIC_` variable or expose
+one to client code.
 
 ### Client and session usage
 
@@ -49,6 +70,20 @@ after installing the Supabase CLI. Apply migrations locally with
 project, use `npx supabase link --project-ref <project-ref>` followed by
 `npx supabase db push`.
 
+### Local demo account
+
+The configured local seed creates a sample `STAFF` account and staff profile.
+After `npx supabase start`, set the app's Supabase URL and publishable key to
+the local values reported by `npx supabase status`, then run
+`npx supabase db reset`. Sign in with:
+
+- Email: `demo@jwl.test`
+- Password: `JWL-Demo-2026!`
+
+These are intentionally public local-development credentials. The login page
+shows them only when running in development against the local Supabase URL.
+The seed is for local databases only; do not apply it to a hosted project.
+
 The initial schema migration creates the 13 attendance tables, row-level
 security policies, audit/update-time triggers, and RPCs for issuing daily
 centre codes and recording attendance events. Attendance dates use each
@@ -62,15 +97,56 @@ application roles are `SUPER_ADMIN`, `HR_MANAGER`, `CENTRE_MANAGER`, and
 `STAFF`; role membership is read from `profiles`/`roles` on the server and is
 also enforced by RLS. Never authorize from browser-supplied role values.
 
-After creating the first administrator Auth user, promote that profile once
-from a trusted SQL session (never from browser code):
+After creating the first administrator Auth user and applying all migrations,
+run this in the Supabase SQL Editor. Replace the email with the Auth user's
+email; this creates a missing profile or updates the role on an existing one.
+Only assign `SUPER_ADMIN` to a trusted administrator:
 
 ```sql
-UPDATE public.profiles
-SET role_id = (SELECT id FROM public.roles WHERE name = 'SUPER_ADMIN')
-WHERE id = (
-  SELECT id FROM auth.users WHERE email = '<initial-admin-email>'
-);
+DO $$
+DECLARE
+  target_email CONSTANT text := 'admin@example.com';
+  target_role CONSTANT text := 'SUPER_ADMIN';
+  target_user_id uuid;
+  target_role_id uuid;
+BEGIN
+  SELECT id
+  INTO target_user_id
+  FROM auth.users
+  WHERE lower(email) = lower(target_email);
+
+  IF target_user_id IS NULL THEN
+    RAISE EXCEPTION 'No Supabase Auth user found for %', target_email;
+  END IF;
+
+  SELECT id
+  INTO target_role_id
+  FROM public.roles
+  WHERE name = target_role;
+
+  IF target_role_id IS NULL THEN
+    RAISE EXCEPTION 'Role % not found; apply all database migrations first', target_role;
+  END IF;
+
+  INSERT INTO public.profiles (id, role_id, full_name, phone)
+  SELECT
+    auth_user.id,
+    target_role_id,
+    COALESCE(
+      NULLIF(btrim(auth_user.raw_user_meta_data ->> 'full_name'), ''),
+      NULLIF(split_part(COALESCE(auth_user.email, ''), '@', 1), ''),
+      'Staff'
+    ),
+    auth_user.phone
+  FROM auth.users AS auth_user
+  WHERE auth_user.id = target_user_id
+  ON CONFLICT (id) DO UPDATE
+  SET role_id = EXCLUDED.role_id,
+      updated_at = now();
+
+  RAISE NOTICE 'Assigned role % to %', target_role, target_email;
+END
+$$;
 ```
 
 ### Authentication
@@ -82,6 +158,12 @@ Dashboard **Authentication > URL Configuration** with the local Site URL
 `http://localhost:3000/auth/callback`. Add the equivalent callback URL for
 each deployed environment. The callback exchanges the one-time PKCE code for
 a cookie-backed session before redirecting to the password reset page.
+
+Sign-in requires an existing Auth user in the configured Supabase project.
+The `demo@jwl.test` account is only created by the local seed and does not
+exist in a hosted project. Create the first hosted administrator in the
+Supabase Dashboard under **Authentication > Users**, apply the database
+migrations, then promote that profile using the SQL above.
 
 Use `getClaims()` on the server for verified session identity, and
 `getCurrentUserContext()` to load the caller's profile, database role, and
@@ -105,3 +187,31 @@ rows. Reviewers can approve or reject only corrections in their authorized
 scope. Daily-code RPC access is restricted to `SUPER_ADMIN` and `HR_MANAGER`.
 Role definitions are fixed; `SUPER_ADMIN` manages role assignments through
 profile records rather than adding arbitrary role names.
+
+### Staff management
+
+The `/staff` directory and its add, edit, detail, and attendance pages are
+restricted server-side to `HR_MANAGER` and `SUPER_ADMIN`. Directory search and
+filters run through the role-checking `admin_search_staff` database function.
+Staff IDs are unique case-insensitively. New staff receive a Supabase Auth
+invitation and are assigned the fixed `STAFF` role by the auth trigger; they
+set their own password through the invite/reset flow.
+
+The `20261128150000_staff_management.sql` migration adds the staff editor and
+status RPCs. HR/admin changes to profiles, staff records, and schedules use the
+existing audit triggers; password-reset requests are explicitly logged before
+Supabase Auth sends the reset email. Deactivating a staff member also bans
+their Supabase Auth account; activation reverses that ban. Set the server-only
+`SUPABASE_SERVICE_ROLE_KEY` and `NEXT_PUBLIC_SITE_URL` before using invitations,
+account activation, or password resets.
+
+The staff detail page summarizes attendance over the last 30 days, including
+completed days, exceptions, and recorded working time calculated from
+attendance events.
+
+Run `npm run test:rls` to exercise the policies and attendance RPC against
+an in-memory PostgreSQL test database. The test applies the migrations twice,
+simulates Supabase `auth.uid()` claims, and checks both allowed and denied
+operations for each role. PGlite does not include `btree_gist`, so the test
+fixture omits only the schedule-overlap exclusion constraint; production
+migrations retain it.

@@ -2,6 +2,8 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/client";
 
 export function LogoutButton() {
@@ -32,16 +34,17 @@ export function LogoutButton() {
 
   return (
     <div className="flex flex-col items-end gap-2">
-      <button
-        className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+      <Button
+        size="sm"
+        variant="outline"
         disabled={isLoading}
         onClick={logout}
         type="button"
       >
         {isLoading ? "Signing out..." : "Sign out"}
-      </button>
+      </Button>
       {errorMessage && (
-        <p className="text-sm text-red-700" role="alert">{errorMessage}</p>
+        <Alert className="max-w-64" tone="error">{errorMessage}</Alert>
       )}
     </div>
   );

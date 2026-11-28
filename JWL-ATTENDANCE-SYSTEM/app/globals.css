@@ -1,26 +1,48 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light;
+  --jwl-green: #3c7828;
+  --jwl-sky: #b4dcf0;
+  --jwl-gold: #dcaa64;
+  --jwl-dark-green: #28551d;
+  --background: #f7f9f6;
+  --foreground: #1d2b20;
+  --surface: #ffffff;
+  --muted: #657369;
+  --line: #dce5db;
 }
 
 @theme inline {
+  --color-jwl-green: var(--jwl-green);
+  --color-jwl-sky: var(--jwl-sky);
+  --color-jwl-gold: var(--jwl-gold);
+  --color-jwl-dark-green: var(--jwl-dark-green);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  scroll-behavior: smooth;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+}
+
+::selection {
+  background: var(--jwl-sky);
+  color: var(--jwl-dark-green);
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
 }

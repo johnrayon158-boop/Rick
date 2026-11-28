@@ -5,6 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { FieldError, TextInput } from "@/components/ui/input";
 import { createClient } from "@/lib/supabase/client";
 import { getSafeRedirectPath } from "@/lib/auth/redirect";
 import {
@@ -12,8 +15,29 @@ import {
   type LoginFormValues,
 } from "@/validators/auth";
 
-const fieldClassName =
-  "mt-2 block w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none transition focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100";
+function getSignInErrorMessage(error: { code?: string; status?: number }) {
+  if (error.code === "email_not_confirmed") {
+    return "Confirm your work email using the Supabase Auth email, then sign in again.";
+  }
+
+  if (error.code === "user_banned") {
+    return "This account is inactive. Contact your JWL administrator.";
+  }
+
+  if (error.status === 429 || error.code === "over_request_rate_limit") {
+    return "Too many sign-in attempts. Wait a few minutes and try again.";
+  }
+
+  if (
+    error.code === "invalid_credentials" ||
+    error.status === 400 ||
+    error.status === 401
+  ) {
+    return "Email or password is incorrect.";
+  }
+
+  return "Supabase Auth could not complete sign-in. Try again or contact your administrator.";
+}
 
 export function LoginForm() {
   const router = useRouter();
@@ -33,7 +57,7 @@ export function LoginForm() {
       const { error } = await createClient().auth.signInWithPassword(values);
 
       if (error) {
-        setFormError("Email or password is incorrect.");
+        setFormError(getSignInErrorMessage(error));
         return;
       }
 
@@ -45,7 +69,9 @@ export function LoginForm() {
       );
       router.refresh();
     } catch {
-      setFormError("Unable to sign in right now. Check your connection and try again.");
+      setFormError(
+        "Unable to reach Supabase Auth. Check the connection and Supabase URL, then try again.",
+      );
     }
   };
 
@@ -57,60 +83,54 @@ export function LoginForm() {
       noValidate
     >
       <div>
-        <label className="text-sm font-medium" htmlFor="email">
+        <label className="text-sm font-semibold text-jwl-dark-green" htmlFor="email">
           Work email
         </label>
-        <input
+        <TextInput
           autoComplete="email"
-          className={fieldClassName}
           id="email"
           type="email"
           {...register("email")}
           aria-invalid={Boolean(errors.email)}
         />
-        {errors.email && (
-          <p className="mt-1 text-sm text-red-700">{errors.email.message}</p>
-        )}
+        {errors.email && <FieldError>{errors.email.message}</FieldError>}
       </div>
 
       <div>
         <div className="flex items-center justify-between gap-4">
-          <label className="text-sm font-medium" htmlFor="password">
+          <label className="text-sm font-semibold text-jwl-dark-green" htmlFor="password">
             Password
           </label>
           <Link
-            className="text-sm font-medium text-indigo-700 hover:text-indigo-900"
+            className="text-sm font-semibold text-jwl-green hover:text-jwl-dark-green"
             href="/forgot-password"
           >
             Forgot password?
           </Link>
         </div>
-        <input
+        <TextInput
           autoComplete="current-password"
-          className={fieldClassName}
           id="password"
           type="password"
           {...register("password")}
           aria-invalid={Boolean(errors.password)}
         />
-        {errors.password && (
-          <p className="mt-1 text-sm text-red-700">{errors.password.message}</p>
-        )}
+        {errors.password && <FieldError>{errors.password.message}</FieldError>}
       </div>
 
       {formError && (
-        <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">
+        <Alert tone="error">
           {formError}
-        </p>
+        </Alert>
       )}
 
-      <button
-        className="w-full rounded-lg bg-indigo-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-60"
+      <Button
+        className="w-full"
         disabled={isSubmitting}
         type="submit"
       >
         {isSubmitting ? "Signing in..." : "Sign in"}
-      </button>
+      </Button>
     </form>
   );
 }

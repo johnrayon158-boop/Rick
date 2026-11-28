@@ -1,5 +1,5 @@
-import Link from "next/link";
 import type { ReactNode } from "react";
+import { JwlLogo } from "@/components/brand/jwl-logo";
 
 interface AuthCardProps {
   title: string;
@@ -9,15 +9,14 @@ interface AuthCardProps {
 
 export function AuthCard({ title, description, children }: AuthCardProps) {
   return (
-    <section className="w-full max-w-md rounded-2xl border border-white/10 bg-white p-8 text-slate-900 shadow-2xl shadow-black/20">
-      <Link
-        className="text-sm font-bold uppercase tracking-[0.18em] text-indigo-700"
-        href="/"
-      >
-        JWL Attendance
-      </Link>
-      <h1 className="mt-8 text-2xl font-semibold tracking-tight">{title}</h1>
-      <p className="mt-2 text-sm leading-6 text-slate-600">{description}</p>
+    <section className="mx-auto w-full max-w-md rounded-3xl border border-line bg-white p-6 shadow-xl shadow-jwl-dark-green/10 sm:p-8">
+      <div className="flex justify-center">
+        <JwlLogo href="/login" />
+      </div>
+      <h1 className="mt-8 text-2xl font-bold tracking-tight text-jwl-dark-green">
+        {title}
+      </h1>
+      <p className="mt-2 text-sm leading-6 text-muted">{description}</p>
       <div className="mt-7">{children}</div>
     </section>
   );
